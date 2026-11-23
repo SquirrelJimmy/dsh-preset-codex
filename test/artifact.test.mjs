@@ -203,12 +203,14 @@ test('播报与提问的规则不再互相打架', () => {
   assert.doesNotMatch(persona, /ask_user_question`?\s*once/, '提问被限成了「只问一次」');
 });
 
-test('产物 persona 保留 60 秒播报规则，提问不承诺可选等待计时', () => {
+test('产物 persona 保留开场可见文本与 60 秒播报规则，提问不承诺可选等待计时', () => {
   const prefix = blockScalar('prefix');
   const sections = prefix.split(/^## /m);
   const progress = sections.find((section) => section.startsWith('Working in the open\n'));
   const permission = sections.find((section) => section.startsWith('Permission and approval\n'));
   assert.ok(progress, '缺少播报小节');
+  assert.match(progress, /Every turn that will call a tool must open with a visible text block/i);
+  assert.match(progress, /reasoning and tool descriptions do not count/i);
   assert.match(progress, /60 seconds[^\n]*progress|60 seconds[^\n]*visible update/i);
   assert.ok(permission, '缺少提问与审批小节');
   assert.match(permission, /ask_user_question/);
