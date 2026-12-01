@@ -32,7 +32,7 @@
 | --- | --- |
 | `functions.exec` / `exec_command` | `bash`：用 `workdir`、超时与后台任务表达等待和并行 |
 | `apply_patch` | `edit` 定点修改、`write` 新建文件 |
-| `update_plan` | `todo_write`：一步一个 `in_progress`，完成即标 `completed` |
+| `update_plan` | Timeline 的 `timeline_tree` / `timeline_tasks`：树与任务进度跨轮保留；无 Timeline 时用 `todo_write`：一步一个 `in_progress`，完成即标 `completed` |
 | `multi_tool_use.parallel` | 同一条消息里并发互不依赖的工具调用 |
 | `functions.request_user_input_async` | `ask_user_question`，沿用 standard 的 legacy 模式，不移植 6.2 的可选等待时间示例 |
 | `functions.send_message_to_user_async` | 用工具前正文发进度；无需把 Codex 的异步消息工具暴露给模型 |
@@ -59,7 +59,7 @@
 | Using skills / Plugins and Apps | 保留 + 替换 | §Using skills and service tools：只使用当前会话开放的技能和服务工具，优先匹配的服务接口，并尊重用户指定的渠道和权限；无等价载体时明确限制 |
 | AGENTS.md 五条细则 | 替换 | 开头第二段一句「指令文件对其作用域有约束力」；细则由 `dsh-agent-instructions` 的 reminder 承担 |
 | 默认直接改代码，不交方案 | 保留 | §How to work「Proceed on reversible work」 |
-| Planning（`update_plan`、恰好一个 `in_progress`、不重复计划、简单任务不计划） | 替换 | §Planning and execution：改用 `todo_write`；保留判断，并明确要求完成一步立即标 `completed`、最终答复前收尾整个清单；`todo-reminder` 插件负责把完整清单回显给模型并定期提醒 |
+| Planning（`update_plan`、恰好一个 `in_progress`、不重复计划、简单任务不计划） | 替换 | §Planning and execution：Timeline 可用时改用 `timeline_tree` / `timeline_tasks`，在 meaningful checkpoints 更新；否则用 `todo_write`；保留判断，并明确要求完成一步立即标 `completed`、最终答复前收尾整个清单。原生 `dsh-tool-todo` 的 `reminder` 负责定期提醒，预设启用 `intervalSteps: 8` |
 | 计划的好/坏示例 | 保留 | §Planning and execution：2 好 2 坏，例改成 DSH 原生写法（指名文件或命令） |
 | 并行工具调用（`multi_tool_use.parallel`） | 替换 | §Planning and execution：同一条消息里并发互不依赖的调用 |
 | 优先 `rg` / `rg --files` | 替换 + 划边界 | §Searching and reading：grep/glob 工具内置 ripgrep，「比 grep 快」不成立；工具优先，rg 补高级 flag；glob 含 ignored/hidden 而 grep 不含 |
@@ -93,7 +93,7 @@
 | 播报与工具调用写进同一条消息 | 单独发文本会结束回合，用户只看到半句话 |
 | 每轮首个工具调用前先说人话 | Codex 有 commentary 通道并要求工具调用前先发 preamble；DSH 没有该通道，`commentary-nudge` 又只在工具结果后注入。这里把上游规则落成同一 assistant message 的第一个可见 text 块：1–2 句说明理解与下一步，reasoning 不算；只约束开场，不恢复逐批播报。 |
 | 后台与委派的交付纪律 | DSH 结束当前轮后，后台任务结算或子代理回报仍可能唤醒空闲会话。收尾前收取并验证必要结果，通过可用工具取消本次发起且已无用的工作；取消未确认则明说。主动留待续报时交代未完成项、原因和续报预期，仍依赖待收结果时只交阶段进度。迟到通知只用于兑现续报或纠正重要结论，不重复交付、不自启新任务；不改变 DSH 通知配置。 |
-| `todo-reminder` 保留规范清单与下游结果 | 成功 `todo_write` 只在下游没有自定义 `value` 或 `content` 时回显规范化后的完整清单，并保留下游决定；会话投影是恢复来源，`turn/start` 与新的 `todo/write` 按会话重置；达到 `remindEvery` 个符合条件的 accepted `tools/post-execute` 调用后，在下一次 `agent/pre-step` 追加仍未完成的条目 |
+| 任务清单提醒 | 使用 `dsh-tool-todo` 原生 `reminder`：按 assistant message 数计数，达到 `intervalSteps` 后在下一次 `agent/pre-step` 注入未完成清单；预设启用 `enabled: true`、`intervalSteps: 8`。Timeline 开启且 `allowTodo: false` 时会 mask `todo_write`，此时改用 Timeline 任务树 |
 | `commentary-nudge` 在续步防沉默 | 用 `assistant/message` 和 `tools/result` 关联真实批次，只要一个非跳过的根调用成功，就能在同一 Agent 获准进入的下一步追加提醒。每段沉默最多一次短提醒；从轮次开始或最近可见正文起达到 60 秒，下一次合格续步提醒模型如实交代现状，即使没有新发现。后续长提醒也至少相隔 60 秒，可用 `intervalMs` 调整，`enabled: false` 可关闭。不唤醒结束的轮次，不设定时器，单次推理或阻塞工具执行中无法插入提醒 |
 | 保留用户拥有的决定 | 一次 Jotai 评估里模型两次写「需用户拍板」却没问。影响开始时间、成本、风险、范围或策略例外的选择仍须在写计划前提问；可逆性不把用户的决定降级成假设，也不限制只能提问一次 |
 | 计划是决策文档，不是证据堆放 | 一次 Jotai 评估里，计划写了 10,337 字符仍在「先升 3.0.1 还是等 7 天」上替用户拍板；另一侧 Codex 用 2,700 字符先问后写。suffix §Writing plans 要求：仍有用户决定时，第一屏是该决定（选项、推荐、影响）；assumption 只放未能验证的事实；按改动面分组、证据压成一张表、结尾写边界与回滚；不设字数与固定小节名 |

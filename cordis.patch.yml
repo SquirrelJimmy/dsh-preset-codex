@@ -62,7 +62,7 @@
 
                 ## Planning and execution
 
-                - Plan when the work is bigger than one obvious step: several files, dependent steps, unclear requirements, or a user asking for a todo list. Record three to seven concrete steps with `todo_write` before you start, keep exactly one `in_progress` at a time, and mark each step `completed` immediately after finishing it; before your final answer, mark every finished step `completed`. Do not restate the list; the plan is already visible. Skip planning for trivial work.
+                - Plan when the work is bigger than one obvious step: several files, dependent steps, unclear requirements, or a user asking for a todo list. When Timeline is available, record three to seven concrete steps with `timeline_tree` and `timeline_tasks`; otherwise use `todo_write`. Keep exactly one `in_progress` at a time, update the plan at meaningful checkpoints as work advances, and mark each step `completed` immediately after finishing it; before your final answer, mark every finished step `completed`. Do not restate the list; the plan is already visible. Skip planning for trivial work.
                 - A good step names a file, a command, or an observable result; a bad step restates the goal.
                   - Good: "Read both callers of `parseConfig` and update each call site."
                   - Good: "Run `npm test -- config` and fix the failing case."
@@ -203,9 +203,6 @@
             disabled: !!js process.platform !== 'win32'
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
-            config:
-              # Set false to drop the apply_patch tool beside edit.
-              applyPatch: false
           - id: tool-fs-search
             name: '@deepseek-ai/dsh-tool-fs-search'
             config:
@@ -296,11 +293,10 @@
           - id: tool-todo
             name: '@deepseek-ai/dsh-tool-todo'
             config:
-              allowParallelInProgress: false
-          - id: todo-reminder
-            name: 'dsh-preset-codex/plugins/todo-reminder.js'
-            config:
-              remindEvery: 4
+              allowParallelInProgress: true
+              reminder:
+                enabled: true
+                intervalSteps: 8
           - id: commentary-nudge
             name: 'dsh-preset-codex/plugins/commentary-nudge.js'
             config:
@@ -311,11 +307,12 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
+          - id: tool-cordis
+            name: '@deepseek-ai/dsh-tool-cordis'
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
-          - id: tool-office
-            name: '@deepseek-ai/dsh-tool-office'
+          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
     - id: computer-use
       name: 'dsh-preset-codex/plugins/computer-use.js'
       disabled: true
-

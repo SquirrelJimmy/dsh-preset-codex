@@ -23,7 +23,7 @@
 | 同步上游提示词 | `npm run upstream:check` 看差异，`npm run upstream:sync` 写入 `reference/` |
 | 发版 | `package.json` 的 `version` 递增，`npm test` 与 `npm pack --dry-run` 通过 |
 
-插件列表刻意与 `standard` 保持同构，只差五处：`persona` 换成 Codex 文本、`tool-todo` 串行化、加入本地 `todo-reminder` 与 `commentary-nudge` 两个插件、去掉 `tool-plugin-manager` 与 `tool-plugin-market`。新增差异前先想清楚是否真的需要——每多一处偏离，升级时都要多修一处。
+插件列表刻意与 `standard` 保持同构，只差四处：`persona` 换成 Codex 文本、`tool-todo` 启用原生 reminder、加入本地 `commentary-nudge` 插件、去掉 `tool-plugin-manager` 与 `tool-plugin-market`。新增差异前先想清楚是否真的需要——每多一处偏离，升级时都要多修一处。
 
 ## 提交前校验
 

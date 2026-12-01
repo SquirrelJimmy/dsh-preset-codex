@@ -6,7 +6,6 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as commentaryNudge from '../plugins/commentary-nudge.js';
-import * as todoReminder from '../plugins/todo-reminder.js';
 
 const cliPackage = '@deepseek-ai/dsh';
 const cliManifest = `${cliPackage}/package.json`;
@@ -157,19 +156,22 @@ async function exerciseTurn(host, presentation, testContext) {
       async run({ program, bindings }) {
         const execute = programs.get(program);
         assert.ok(execute, `Unexpected PTC fixture program: ${program}`);
-        return { logs: [], value: await execute(bindings[0].functions) };
+        return { output: [], value: await execute(bindings[0].functions) };
       },
       release: async () => {},
     });
-    await ctx.plugin(load('dsh-tool-executor-ptc'), { maxSubCallsPerMinute: 1024 });
+    await ctx.plugin(load('dsh-tool-registry-ptc'), { maxSubCallsPerMinute: 1024 });
   } else {
-    await ctx.plugin(load('dsh-tool-executor-native'));
+    await ctx.plugin(load('dsh-tool-registry-native'));
   }
   await ctx.plugin(AgentRegistry);
   const loop = ctx.plugin(AgentLoop, { agents: [] });
   testContext.after(() => loop.dispose());
   await loop;
-  await ctx.plugin(load('dsh-tool-todo'), { allowParallelInProgress: false });
+  await ctx.plugin(load('dsh-tool-todo'), {
+    allowParallelInProgress: true,
+    reminder: { enabled: true, intervalSteps: 1 },
+  });
   const stepEntries = [];
   const results = [];
   ctx.on('agent/pre-step', async ({ step, messages }, next) => {
@@ -178,7 +180,6 @@ async function exerciseTurn(host, presentation, testContext) {
     return decision;
   });
   ctx.on('tools/result', (exec, result) => results.push({ exec, result }));
-  await ctx.plugin(todoReminder, { remindEvery: 2 });
   await ctx.plugin(commentaryNudge, { now: () => clock });
   ctx.tools.register(defineTool({
     name: 'host_probe',
@@ -199,7 +200,7 @@ async function exerciseTurn(host, presentation, testContext) {
     ? [['todo_write', true, false], ['run_code', false, false], ['host_probe', true, false], ['host_probe', true, false], ['run_code', false, false]]
     : [['todo_write', false, false], ['host_probe', false, false], ['host_probe', false, false]]);
   const todoResult = results.find(({ exec }) => exec.name === 'todo_write').result;
-  assert.match(textOf(todoResult.content), /\[x\] Closed fixture task\n2\. \[>\] Open fixture task/);
+  assert.match(textOf(todoResult.content), /Updated todo list: 0 pending, 1 in progress, 1 completed\./);
   assert.deepEqual(ctx.sessionProjections.snapshot(agent.session, ['todos']).values.todos, todos);
   const events = agent.session.snapshotEvents();
   const turnEnds = events.filter((event) => event.type === 'turn/end');
@@ -207,23 +208,21 @@ async function exerciseTurn(host, presentation, testContext) {
   assert.deepEqual(stepEntries.map(({ step }) => step), [1, 2, 3]);
   const continuation = stepEntries[2];
   assert.deepEqual(continuation.input.map((message) => message.source.kind), ['host-fixture']);
-  assert.deepEqual(continuation.output.map((message) => message.source.kind).sort(), ['commentary-nudge', 'host-fixture', 'todo-reminder']);
+  assert.deepEqual(continuation.output.map((message) => message.source.kind).sort(), ['commentary-nudge', 'host-fixture']);
   assert.deepEqual(continuation.output[0], continuation.input[0]);
-  const noticeText = (kind) => {
+  const noticeText = (kind, form = 'notice') => {
     const notice = continuation.output.find((message) => message.source.kind === kind);
-    assert.equal(notice.source.form, 'notice');
+    assert.equal(notice.source.form, form);
     return textOf(notice.content);
   };
   assert.match(noticeText('commentary-nudge'), /without a visible progress update/);
-  assert.match(noticeText('todo-reminder'), /\[>\] Open fixture task/);
-  assert.doesNotMatch(noticeText('todo-reminder'), /Closed fixture task/);
-  for (const kind of ['commentary-nudge', 'todo-reminder']) {
+  for (const kind of ['commentary-nudge']) {
     const persisted = events.find((event) => event.type === 'user/message' && event.data.source.kind === kind);
     assert.equal(typeof persisted?.data.id, 'string', `${kind} must persist an identified user message`);
     assert.ok(persisted.data.id.length > 0, `${kind} must persist a nonempty message ID`);
   }
   const modelInput = requests[2].messages.map((message) => textOf(message.content)).join('\n');
-  for (const expected of [probeText, noticeText('commentary-nudge'), noticeText('todo-reminder')]) {
+  for (const expected of [probeText, noticeText('commentary-nudge')]) {
     assert.equal(modelInput.split(expected).length - 1, 1, `Expected this text once in the continuation: ${expected}`);
   }
   assert.deepEqual(turnEnds.map((event) => event.data.reason.kind), ['completed']);

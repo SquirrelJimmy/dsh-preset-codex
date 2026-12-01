@@ -4,7 +4,7 @@
 
 ## 安装
 
-需要 DeepSeek Harness `0.2.2-rc.2` 或更新版本；标准预设的办公工具从 `rc.2` 开始提供。
+需要 DeepSeek Harness `0.2.3-alpha.3` 或更新版本；办公工具从该版本起改名为 `tool-document`，预设同时使用新增的 `tool-cordis`。
 
 bundle 装在 profile 里，Web 与 Desktop 是两套 profile，要各装一次。命令都走 pnpm，`pnpm` 不在 `PATH` 上会直接退出（127）。
 
@@ -57,7 +57,7 @@ bundle 的 patch 只在启动时合成为入口列表：新装、改 bundle 里�
 
 ## 预设说明
 
-Codex 模式把一套工程纪律压进系统提示词，改变的是行为而不是能力：动手前先读仓库的布局、约定和构建测试命令；过程中用短句说明在做什么、发现了什么，闷头连调工具时用户也跟得上；出问题追到根因，不用重试或兜底掩盖；改动贴着周边代码，不做顺手重构；交付时说清改了什么、怎么验证的、哪条路还没验。提示词以 pinned `gpt-6.2-sol` 的 `instructions_template` 为唯一蓝本，`gpt-6.2-astra` 使用完全相同的模板；旧 5.x prompt 只作 DSH 缺口补丁参考。工具面与 `standard` 几乎相同（差别只有五处，见下节，其中四处改变运行行为），所以它的不同几乎全部来自提示词和这两个本地插件。
+Codex 模式把一套工程纪律压进系统提示词，改变的是行为而不是能力：动手前先读仓库的布局、约定和构建测试命令；过程中用短句说明在做什么、发现了什么，闷头连调工具时用户也跟得上；出问题追到根因，不用重试或兜底掩盖；改动贴着周边代码，不做顺手重构；交付时说清改了什么、怎么验证的、哪条路还没验。提示词以 pinned `gpt-6.2-sol` 的 `instructions_template` 为唯一蓝本，`gpt-6.2-astra` 使用完全相同的模板；旧 5.x prompt 只作 DSH 缺口补丁参考。工具面与 `standard` 几乎相同（差别只有四处，见下节，其中三处改变运行行为），所以它的不同几乎全部来自提示词和本地插件。
 
 **适合**：在真实仓库里做多文件改动、排查缺陷、补测试、做代码审查，以及需要连续跑很多步的长任务。
 
@@ -72,15 +72,14 @@ Codex 模式把一套工程纪律压进系统提示词，改变的是行为而�
 
 ## 预设内容
 
-23 条插件行，与 dsh 自带的 `standard` 预设同构，只改五处：
+23 条插件行，与 dsh 自带的 `standard` 预设同构，只改四处：
 
 - `persona`：Codex 风格的身份、工作方式与交付格式
-- `tool-todo`：`allowParallelInProgress: false`，同一时刻只有一个进行中
-- `todo-reminder`：本地插件，成功写入后回显规范化清单，保留其他插件已经替换的结果。每轮或重新写入清单时重置计数；默认每 4 次符合条件的非待办调用，在下一步提示当前清单里尚未完成的条目
+- `tool-todo`：保留 `allowParallelInProgress: true`，并启用原生提醒 `reminder: { enabled: true, intervalSteps: 8 }`；`standard` 只开并行，不开提醒
 - `commentary-nudge`：本地插件，无正文的合格批次在下一步触发一次短提醒；每段沉默最多短提醒一次。从轮次开始或最近一条可见正文起满 60 秒，下一次合格续步提醒模型如实交代状态，即使没有新发现；持续沉默时长提醒至少相隔 60 秒。至少一个非跳过的根调用成功即可；跳过 `exit_plan_mode`、`ask_user_question`、`compress`、`wait_agent`。间隔可用 `intervalMs` 调整，`enabled: false` 可关闭
 - 去掉 `tool-plugin-manager` 与 `tool-plugin-market`：编码 Agent 不该顺手改自己的运行时
 
-最后一条与 `standard` 的差别只在写法：`standard` 也把这两行标成 `disabled: true`，运行效果相同。所以真正改变行为的只有前四条。
+最后一条与 `standard` 的差别只在写法：`standard` 也把这两行标成 `disabled: true`，运行效果相同。所以真正改变行为的只有前三处。
 
 播报要能被看见，还依赖 Web 端的一个设置：**设置 → 通用设置 → 收起后显示的回复** 保持默认的「全部回复」。选「仅最终回答」时，过程里的回复会随工具调用一起折进「已完成，用时 …」，提示词和插件都在正常工作，但界面上看不到。
 
@@ -98,13 +97,12 @@ DSH 没有原生 commentary 通道，插件只能检查同一条 assistant messa
 ├─ LICENSE
 ├─ icon.svg
 ├─ locale/{en,zh}.json      # 插件卡片的 meta.title / meta.description
-├─ plugins/todo-reminder.js # 本地提醒插件：todo 清单回显与定期提醒
 ├─ plugins/commentary-nudge.js # 本地插件：下一步播报提醒；缺正文时在 pre-step 注入 notice，不拦截
 ├─ plugins/computer-use.js  # 本地插件：macOS Computer Use 开关，默认关闭，挂官方 provider
 ├─ src/
 │  ├─ preset.template.yml   # 源码：预设骨架 + 两个 persona 占位符
 │  └─ persona/{prefix,suffix}.md
-├─ test/{artifact,commentary-nudge,todo-reminder,upstream}.test.mjs # 零依赖测试：产物新鲜度、预设行、元数据契约、插件行为、同步映射
+├─ test/{artifact,commentary-nudge,upstream}.test.mjs # 零依赖测试：产物新鲜度、预设行、元数据契约、插件行为、同步映射
 ├─ reference/codex/         # 上游提示词存档（不参与构建、不进包）
 ├─ reference/upstream.json  # 上次同步的上游提交与文件清单
 ├─ docs/adaptation.md       # 与上游的逐条映射

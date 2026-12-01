@@ -4,7 +4,7 @@
  * use the `cua` tool.
  */
 
-const PROVIDER_PACKAGE = '@deepseek-ai/dsh-experimental-cua-macos'
+const PROVIDER_PACKAGE = '@deepseek-ai/dsh-cua-macos'
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
 
 export const name = 'computer-use';

@@ -31,11 +31,11 @@ const EXPECTED_PLUGINS = [
   'delegation',
   'tool-ask-user',
   'tool-todo',
-  'todo-reminder',
   'commentary-nudge',
   'tool-web',
+  'tool-cordis',
   'present',
-  'tool-office',
+  'tool-document',
 ];
 
 test('产物与源码一致（build --check 通过）', () => {
@@ -69,9 +69,11 @@ test('persona 占位符已被替换成正文', () => {
   assert.match(artifact, /Then stop/);
 });
 
-test('五处与 standard 的刻意差异仍在', () => {
-  assert.match(artifact, /^ {14}allowParallelInProgress: false$/m);
-  assert.match(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/todo-reminder\.js'$/m);
+test('四处与 standard 的刻意差异仍在', () => {
+  assert.match(artifact, /^ {14}allowParallelInProgress: true$/m);
+  assert.match(artifact, /^ {14}reminder:$/m);
+  assert.match(artifact, /^ {16}enabled: true$/m);
+  assert.match(artifact, /^ {16}intervalSteps: 8$/m);
   assert.match(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/commentary-nudge\.js'$/m);
   assert.doesNotMatch(artifact, /^ +name: ['"]?@deepseek-ai\/dsh-plugin-manager\/tools['"]? *$/m);
   assert.doesNotMatch(artifact, /^ +name: ['"]?@deepseek-ai\/dsh-plugin-market\/tools['"]? *$/m);
@@ -80,7 +82,7 @@ test('五处与 standard 的刻意差异仍在', () => {
 test('本地插件随包发布且可加载', async () => {
   assert.ok(pkg.files.includes('plugins/*.js'));
   assert.ok('./plugins/*.js' in pkg.exports);
-  for (const plugin of ['todo-reminder', 'commentary-nudge', 'computer-use']) {
+  for (const plugin of ['commentary-nudge', 'computer-use']) {
     assert.ok(existsSync(path.join(root, `plugins/${plugin}.js`)), `缺少 plugins/${plugin}.js`);
     const mod = await import(`${pkg.name}/plugins/${plugin}.js`);
     assert.equal(typeof mod.apply, 'function', `${plugin} 没有导出 apply`);
@@ -94,19 +96,19 @@ test('bundle 内置默认关闭的 Computer Use 组件', () => {
 });
 
 test('Computer Use 依赖声明完整', () => {
-  assert.match(pkg.peerDependencies['@deepseek-ai/dsh-computer-use'], /\^0\.2\.2-rc\.1/);
-  assert.match(pkg.peerDependencies['@deepseek-ai/dsh-experimental-cua-macos'], /\^0\.2\.2-rc\.1/);
-  assert.equal(pkg.peerDependenciesMeta['@deepseek-ai/dsh-experimental-cua-macos'].optional, true);
+  assert.match(pkg.peerDependencies['@deepseek-ai/dsh-computer-use'], /\^0\.2\.3-alpha\.3/);
+  assert.match(pkg.peerDependencies['@deepseek-ai/dsh-cua-macos'], /\^0\.2\.3-alpha\.3/);
+  assert.equal(pkg.peerDependenciesMeta['@deepseek-ai/dsh-cua-macos'].optional, true);
 });
 
 test('Computer Use 组件通过 Loader 解析 DSH 包', () => {
   const source = read('plugins/computer-use.js');
   assert.match(source, /const REGISTRY_PACKAGE = '@deepseek-ai\/dsh-computer-use'/);
-  assert.match(source, /const PROVIDER_PACKAGE = '@deepseek-ai\/dsh-experimental-cua-macos'/);
+  assert.match(source, /const PROVIDER_PACKAGE = '@deepseek-ai\/dsh-cua-macos'/);
   assert.match(source, /ctx\.loader\.import\(REGISTRY_PACKAGE\)/);
   assert.match(source, /ctx\.loader\.import\(PROVIDER_PACKAGE\)/);
   assert.ok(!/await import\('@deepseek-ai\/dsh-computer-use'\)/.test(source));
-  assert.ok(!/await import\('@deepseek-ai\/dsh-experimental-cua-macos'\)/.test(source));
+  assert.ok(!/await import\('@deepseek-ai\/dsh-cua-macos'\)/.test(source));
   assert.equal(pkg.dependencies, undefined);
   assert.equal(pkg.optionalDependencies, undefined);
 });
