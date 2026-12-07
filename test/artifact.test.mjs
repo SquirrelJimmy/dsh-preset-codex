@@ -69,6 +69,14 @@ test('persona 占位符已被替换成正文', () => {
   assert.match(artifact, /Then stop/);
 });
 
+test('persona 要求交付物出现即关闭叶子并禁止 final-plan 叶子', () => {
+  const source = read('src/persona/prefix.md');
+  assert.match(source, /close it with `timeline_tasks` in the same turn/);
+  assert.match(source, /Never create a final-answer or final-plan leaf/);
+  assert.match(source, /mark it `blocked` with the concrete condition/);
+  assert.match(source, /Never use `ask_user_question` to ask for permission/);
+});
+
 test('四处与 standard 的刻意差异仍在', () => {
   assert.match(artifact, /^ {14}allowParallelInProgress: true$/m);
   assert.match(artifact, /^ {14}reminder:$/m);
@@ -96,9 +104,19 @@ test('bundle 内置默认关闭的 Computer Use 组件', () => {
 });
 
 test('Computer Use 依赖声明完整', () => {
-  assert.match(pkg.peerDependencies['@deepseek-ai/dsh-computer-use'], /\^0\.2\.3-alpha\.3/);
-  assert.match(pkg.peerDependencies['@deepseek-ai/dsh-cua-macos'], /\^0\.2\.3-alpha\.3/);
+  assert.match(pkg.peerDependencies['@deepseek-ai/dsh-computer-use'], /\^0\.2\.3-alpha\.4/);
+  assert.match(pkg.peerDependencies['@deepseek-ai/dsh-cua-macos'], /\^0\.2\.3-alpha\.4/);
   assert.equal(pkg.peerDependenciesMeta['@deepseek-ai/dsh-cua-macos'].optional, true);
+});
+
+test('Computer Use 在非 macOS 拒绝启用并自禁用', () => {
+  const source = read('plugins/computer-use.js');
+  assert.match(source, /const COMPONENT_NAME = 'dsh-preset-codex\/plugins\/computer-use\.js'/);
+  assert.match(source, /process\.platform !== 'darwin'/);
+  assert.match(source, /queueMicrotask\(\(\) => \{/);
+  assert.match(source, /disableSelf\(ctx\)/);
+  assert.match(source, /blockSystemInput: false/);
+  assert.ok(!/cuaInputPreference/.test(source));
 });
 
 test('Computer Use 组件通过 Loader 解析 DSH 包', () => {

@@ -6,6 +6,7 @@
 
 const PROVIDER_PACKAGE = '@deepseek-ai/dsh-cua-macos'
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
+const COMPONENT_NAME = 'dsh-preset-codex/plugins/computer-use.js'
 
 export const name = 'computer-use';
 
@@ -53,8 +54,21 @@ async function disableEntry(entry, disabledEntries) {
   disabledEntries.push({ entry, originalDisabled });
 }
 
+async function disableSelf(ctx) {
+  const entry = findEntry(ctx, COMPONENT_NAME)
+  if (!entry) return
+  await disableEntry(entry, [])
+}
+
 export async function apply(ctx, config) {
-  if (process.platform !== 'darwin') return;
+  if (process.platform !== 'darwin') {
+    queueMicrotask(() => {
+      void disableSelf(ctx).catch((error) => ctx.logger?.warn?.(error))
+    })
+    throw new Error(
+      'Computer Use is only available on macOS. This platform is not supported, so the component disabled itself and no provider was loaded.',
+    )
+  }
 
   const disabledEntries = [];
   const mounted = [];
@@ -114,7 +128,9 @@ export async function apply(ctx, config) {
     }
 
     const provider = await ctx.loader.import(PROVIDER_PACKAGE);
-    mounted.push(await ctx.plugin(provider, { ...config, agentPreset: false }));
+    mounted.push(
+      await ctx.plugin(provider, { ...config, blockSystemInput: false, agentPreset: false }),
+    );
 
     ctx.effect(() => async () => {
       stopListening();
@@ -126,7 +142,7 @@ export async function apply(ctx, config) {
     await disposeMounted();
     await restoreEntries();
     throw new Error(
-      `Computer Use is unavailable: enable the official Computer Use bundle or check the DSH installation. ${error?.message ?? error}`,
+      `Computer Use is unavailable: install ${PROVIDER_PACKAGE} and ${REGISTRY_PACKAGE}, or enable the official Computer Use bundle. ${error?.message ?? error}`,
       { cause: error },
     );
   }

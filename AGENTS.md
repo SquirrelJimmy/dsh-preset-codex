@@ -23,14 +23,14 @@
 | 同步上游提示词 | `npm run upstream:check` 看差异，`npm run upstream:sync` 写入 `reference/` |
 | 发版 | `package.json` 的 `version` 递增，`npm test` 与 `npm pack --dry-run` 通过 |
 
-插件列表刻意与 `standard` 保持同构，只差四处：`persona` 换成 Codex 文本、`tool-todo` 启用原生 reminder、加入本地 `commentary-nudge` 插件、去掉 `tool-plugin-manager` 与 `tool-plugin-market`。新增差异前先想清楚是否真的需要——每多一处偏离，升级时都要多修一处。
+插件列表以 `standard` 为基线；差异是产品决策，不追求表面同构。当前插件行差异仍是四处：`persona` 换成 Codex 文本、`tool-todo` 启用原生 reminder、加入本地 `commentary-nudge` 插件、去掉 `tool-plugin-manager` 与 `tool-plugin-market`；另有一个本地 CUA 组件和一条 Timeline 收尾契约。新增差异前先想清楚是否真的需要，并把理由记进 `docs/adaptation.md` 的偏差账本。
 
 ## 提交前校验
 
 ```bash
 node scripts/build.mjs --check    # 产物与源码一致
 npm test                          # 产物新鲜度、预设行、文案一致性、manifest 契约
-npm pack --dry-run                # 产物应只有 10 个文件（含自动附带的 LICENSE）
+npm pack --dry-run                # 产物应只有 9 个文件（含自动附带的 LICENSE）
 ```
 
 若默认缓存目录不可写导致 `npm` 报 EACCES，给 `--cache` 指一个可写目录即可。
@@ -43,3 +43,4 @@ npm pack --dry-run                # 产物应只有 10 个文件（含自动附�
 - **persona 以 `gpt-6.2-sol` 为唯一蓝本**：来源是提交 `29eb79e9866b3262a777fdf8195c1b9e63684c91`（`rust-v0.170.0`）的 `codex-rs/models-manager/models.json`，其中 `gpt-6.2-sol.model_messages.instructions_template` 与 `gpt-6.2-astra` 完全相同；固定源为 `https://raw.githubusercontent.com/openai/codex/29eb79e9866b3262a777fdf8195c1b9e63684c91/codex-rs/models-manager/models.json`。旧 5.x prompt 只作 DSH 缺口补丁参考，不能反向成为主基线。
 - **取舍顺序**：新版蓝本 → DSH 等价载体 → 旧 5.x 做法 → 丢弃；丢弃项必须在 `docs/adaptation.md` 说明理由。
 - **persona 不设硬性词数上限**。新增规则时仍优先合并重复项、保留上游好点，不适用载体按上述顺序替换，不要静默丢弃。
+- **兼容层优先，不改原生**。CUA、Timeline、插件管理器的问题先在本仓库的组件、persona 或配置里解决；不改 `dsh-cua`、`dsh-cua-macos`、`dsh-timeline`、`dsh-client-ui-plugin-manager` 的原生文件，也不等上游发版才修自己的契约。

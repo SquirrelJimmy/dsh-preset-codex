@@ -190,7 +190,9 @@ function renderHuman(plan, options, checking) {
     if (!existsSync(manifestPath)) {
       process.stdout.write('缺少 reference/upstream.json，运行 npm run upstream:sync 生成。\n')
     } else if (plan.manifest.commit !== plan.commit) {
-      process.stdout.write(`清单记录的是 ${String(plan.manifest.commit).slice(0, 12)}，运行 npm run upstream:sync 更新。\n`)
+      process.stdout.write(
+        `内容与清单一致；清单 commit ${String(plan.manifest.commit).slice(0, 12)} 仅记录来源。固定蓝本下无需更新；需要更新来源记录时再运行 npm run upstream:sync。\n`,
+      )
     }
     return 0
   }

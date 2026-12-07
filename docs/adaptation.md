@@ -46,6 +46,7 @@
 | --- | --- | --- |
 | 身份声明（GPT-5 in Codex CLI） | 替换 | 开头身份段：DSH + `{{model}}`，并说明 Codex 是 profile 名，不是另一个产品 |
 | Working with the user（可推断就不问、可选澄清时可按安全假设推进、必答时保持挂起） | 保留 + 替换 | §Permission and approval：保留合并相关问题与多选，先完成不依赖答案的工作，再用 `ask_user_question` 提问；不启用 timed mode，不把跳过、超时或计划批准当作答复 |
+| 基线 Permission：不要用 `request_user_input` 问权限 | 新增 | §Permission and approval：权限/批准走 harness 的 approval 通道；`ask_user_question` 只用于缺事实、偏好、范围决策和本地 read-scope 闸门 |
 | 基线 `# When to ask the user for permission` P4：read-only actions 不需要许可 | 新增本地覆盖 | §Permission and approval / §Searching and reading：只读不等于无边界；大范围读取和隐私敏感目录必须先申请。基线没有该限制，这是本预设的有意安全边界，不是漏抄。 |
 | Autonomy and persistence（行动优先、任务不清也推进、compaction 不结束任务） | 保留 | §Autonomy and persistence |
 | Personality / Writing style（curious/thoughtful/lucid/warm/candid；plain language、主动语态、避免 AI slop 与 `X, not Y`） | 保留 + 收紧 | §Communicating 与 suffix §Reporting |
@@ -104,3 +105,40 @@
 上游文本里的工具名、harness 描述、路径与提权约定都与 Codex 绑定。机械替换会得到互相矛盾的指令（例如同时要求「用 apply_patch」和「用 edit」），所以适配是逐条判断的结果，源码即判断结果本身。
 
 判断的顺序固定为：先保真（判断、示例、语气、形状都留），DSH 有等价物就替换载体，没有等价物就降级到旧 5.x prompt 的对应做法；旧版也没有、且与 DSH 运行时直接冲突时才丢弃，并且必须在上表留下理由。
+
+## alpha.4 升级记录
+
+- DSH `0.2.3-alpha.4` 把 session 持久化拆成 `dsh-session-store`、`dsh-session-data`、`dsh-session-data-persisted`；测试夹具改为从新包导入 `SessionStore` 与 `PersistedSessionDataService`。
+- `package.json` 的 `engines.dsh` 与 CUA peer 依赖统一到 `^0.2.3-alpha.4`；版本升到 `0.6.0`。
+- `standard` 预设的 23 行插件清单没有新增或改名，本预设继续同构；差异见「偏差账本」。
+- `cordis.patch.yml` 仍由 `scripts/build.mjs` 生成，不手改。
+
+## CUA 契约
+
+- CUA 默认关，所有平台一致；`src/preset.template.yml` 的 `computer-use` 行保持 `disabled: true`。
+- macOS 上手动打开后，组件停用官方 provider/registry，再挂载 `@deepseek-ai/dsh-cua-macos`，以 `agentPreset: false` 注册，Codex 与 PTC 预设共用。
+- 组件不接官方 `ui-cua` 的 `cuaInputPreference` 链；行开关就是 CUA 总开关。挂载时强制 `blockSystemInput: false`，系统输入仍由 provider 的 `requireSystemInputApproval`（默认 true）审批。
+- 非 macOS 上打开组件会抛错，并在同一轮把自己的 entry 设回 `disabled: true`；不加载 provider，不暴露 `cua` 工具。DSH 插件管理器没有平台级置灰，开关可能被点一次，随后自动回到关闭并显示原因；真正置灰需要改原生 UI，本仓库不做。
+- 不改 `dsh-cua`、`dsh-cua-macos` 或 `dsh-client-ui-plugin-manager` 的原生文件。
+
+## Timeline 收尾契约
+
+- 叶子的完成标准是交付物存在，不是最终答复发出；文件、报告、验证结果出现即用 `timeline_tasks` 标 `completed`。
+- 不建 `final-plan` / `final-answer` 型叶子；最终答复不是交付物，写之前所有叶子应已关闭。
+- 被阻塞的叶子标 `blocked` 并写具体条件，不留在 `active`。
+- Timeline 的 0.00% 与蓝色段是两套度量：前者按叶子完成度，后者按 active/pending/blocked 的加权段；不要为了数字好看改 UI。
+
+## 偏差账本
+
+| 偏差 | 为什么 | 上游变化时怎么处理 |
+| --- | --- | --- |
+| `persona` 换成 Codex 文本 | 产品核心 | 只跟固定蓝本 `gpt-6.2-sol`；`upstream:check` 内容一致即可 |
+| `tool-todo` 开原生 reminder | 长任务需要可见进度 | 跟 `standard` 的 reminder 字段；字段改名时同步 |
+| 本地 `commentary-nudge` | DSH 没有原生 commentary 通道 | 只依赖 `agent/pre-step` 与 `exec.parent`；API 变更时先修兼容层 |
+| 去掉 `tool-plugin-manager` / `tool-plugin-market` | 编码 Agent 不改自己的运行时 | `standard` 仍保留时继续去掉；新增同类工具时单独评估 |
+| CUA 简化为行开关 | 用户要一个总开关，不要偏好链 | 官方 provider 接口变更时改 `plugins/computer-use.js`，不改原生 |
+| Timeline 收尾契约 | 防止叶子常驻、进度停在 0% | 跟 `timeline_tasks` 的叶子语义；UI 算法不跟 |
+
+## Codex 固定蓝本
+
+`reference/upstream.json` 固定 `29eb79e9866b...`（`rust-v0.170.0`）。`npm run upstream:check` 默认抓 `main`；内容与固定蓝本一致时只说明清单 commit 是来源记录，不是提示词差异。需要更新来源记录时再跑 `npm run upstream:sync`；不要为了消掉提示把蓝本换成 `main`。

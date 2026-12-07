@@ -96,7 +96,9 @@ async function exerciseTurn(host, presentation, testContext) {
   const load = (name) => host.require(`@deepseek-ai/${name}`);
   const { Context } = load('cordis');
   const { LlmRuntime, LlmAdapter, createUserMessage } = load('dsh-llm');
-  const { SessionStore, SessionId } = load('dsh-session');
+  const { SessionId } = load('dsh-session');
+  const { SessionStore } = load('dsh-session-store');
+  const { PersistedSessionDataService } = load('dsh-session-data-persisted');
   const { SessionProjectionRegistry } = load('dsh-session-projection');
   const { SystemPrompt } = load('dsh-system-prompt');
   const { ToolRuntime, defineTool } = load('dsh-tools');
@@ -145,6 +147,7 @@ async function exerciseTurn(host, presentation, testContext) {
   const ctx = new Context();
   await ctx.plugin(LlmRuntime);
   await ctx.plugin(SessionStore);
+  await ctx.plugin(PersistedSessionDataService);
   await ctx.plugin(SessionProjectionRegistry);
   await ctx.plugin(SystemPrompt);
   await ctx.plugin(ToolRuntime);

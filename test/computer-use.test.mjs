@@ -5,6 +5,7 @@ import { apply } from '../plugins/computer-use.js';
 
 const PROVIDER_PACKAGE = '@deepseek-ai/dsh-cua-macos';
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use';
+const COMPONENT_NAME = 'dsh-preset-codex/plugins/computer-use.js';
 
 class Registry {}
 
@@ -118,6 +119,7 @@ test('无官方 provider 时通过 Loader 导入并挂载 registry 与 provider'
   assert.equal(pluginCalls.length, 2);
   assert.equal(pluginCalls[0].plugin, Registry);
   assert.equal(pluginCalls[1].config.agentPreset, false);
+  assert.equal(pluginCalls[1].config.blockSystemInput, false);
 });
 
 test('官方 provider 已启用时先停用，再挂载本组件的 provider，清理时恢复', async () => {
@@ -233,11 +235,18 @@ test('关闭组件时恢复官方 registry 与 provider 的原始状态', async 
   assert.equal(registryEntry.options.disabled, true);
 });
 
-test('非 macOS 不导入、不挂载任何插件', async () => {
+test('非 macOS 抛错、不导入/挂载，并把自己这一行关掉', async () => {
   const calls = [];
-  const context = makeContext({ calls });
+  const componentEntry = makeEntry({ name: COMPONENT_NAME, calls });
+  const context = makeContext({ calls, entries: [componentEntry] });
 
-  await withPlatform('linux', () => apply(context, {}));
+  await assert.rejects(
+    () => withPlatform('linux', () => apply(context, {})),
+    /only available on macOS/,
+  );
+  await tick();
 
-  assert.equal(calls.length, 0);
+  assert.equal(calls.filter((call) => call.type === 'import').length, 0);
+  assert.equal(calls.filter((call) => call.type === 'plugin').length, 0);
+  assert.equal(componentEntry.options.disabled, true);
 });

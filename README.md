@@ -4,7 +4,7 @@
 
 ## 安装
 
-需要 DeepSeek Harness `0.2.3-alpha.3` 或更新版本；办公工具从该版本起改名为 `tool-document`，预设同时使用新增的 `tool-cordis`。
+需要 DeepSeek Harness `0.2.3-alpha.4` 或更新版本；办公工具从 `0.2.3-alpha.3` 起改名为 `tool-document`，预设同时使用新增的 `tool-cordis`。
 
 bundle 装在 profile 里，Web 与 Desktop 是两套 profile，要各装一次。命令都走 pnpm，`pnpm` 不在 `PATH` 上会直接退出（127）。
 
@@ -44,20 +44,22 @@ dsh plugin --profile desktop remove dsh-preset-codex
 
 bundle 的 patch 只在启动时合成为入口列表：新装、改 bundle 里的 YAML、升级版本，都要重启 dsh（Desktop 重新打开）才生效。`dsh plugin add` 会改写 profile 的 `dsh.profile.bundles`，但这不会触发 bundle 层的重新合成。
 
-## Computer Use（可选，仅 macOS）
+## Computer Use（可选，默认关闭）
 
-本 bundle 在插件详情页内置一个默认关闭的 Computer Use 组件 `dsh-preset-codex/plugins/computer-use.js`。macOS 上打开它后，会先自动停用官方 Computer Use 的 provider 与 registry 两行，再挂载官方 macOS provider，并以 `agentPreset: false` 注册，因此 Codex 预设和 PTC 预设都能使用 `cua` 工具与指引；关闭组件后 provider、registry 和工具一并恢复原状。
+本 bundle 在插件详情页内置一个默认关闭的 Computer Use 组件 `dsh-preset-codex/plugins/computer-use.js`。所有平台默认关闭；macOS 上手动打开后，会先自动停用官方 Computer Use 的 provider 与 registry 两行，再挂载官方 macOS provider，并以 `agentPreset: false` 注册，因此 Codex 预设和 PTC 预设都能使用 `cua` 工具与指引；关闭组件后 provider、registry 和工具一并恢复原状。
 
 1. 安装本 bundle 后重启 dsh（Desktop 重新打开）。
 2. 打开 **设置 → 插件**，进入 `dsh-preset-codex` 详情页，在「包含的组件」里打开 `dsh-preset-codex/plugins/computer-use.js`。
 3. 首次使用按系统提示完成辅助功能与屏幕录制授权。
 4. 官方 **Computer Use** 组合包可以保持启用：打开本组件时会自动停用官方 macOS provider 与 registry 两行并接管；关闭本组件后会恢复官方两行的原状态，不需要手动来回切换。
 
-非 macOS 上组件行仍会显示，但打开后不会加载 provider。当前单 bundle 方案不能按平台条件隐藏这一行。
+组件不接官方 `ui-cua` 的 `cuaInputPreference` 链：打开这个组件就是 CUA 总开关。挂载时强制 `blockSystemInput: false`，系统输入仍由 provider 的 `requireSystemInputApproval`（默认 true）审批。
+
+非 macOS 上组件行仍会显示；打开会立即自动关闭并报错，不加载 provider，也不暴露 `cua` 工具。DSH 插件管理器没有平台级置灰，开关可能被点一次，随后回到关闭；真正的置灰需要改原生 UI，本仓库不做。
 
 ## 预设说明
 
-Codex 模式把一套工程纪律压进系统提示词，改变的是行为而不是能力：动手前先读仓库的布局、约定和构建测试命令；过程中用短句说明在做什么、发现了什么，闷头连调工具时用户也跟得上；出问题追到根因，不用重试或兜底掩盖；改动贴着周边代码，不做顺手重构；交付时说清改了什么、怎么验证的、哪条路还没验。提示词以 pinned `gpt-6.2-sol` 的 `instructions_template` 为唯一蓝本，`gpt-6.2-astra` 使用完全相同的模板；旧 5.x prompt 只作 DSH 缺口补丁参考。工具面与 `standard` 几乎相同（差别只有四处，见下节，其中三处改变运行行为），所以它的不同几乎全部来自提示词和本地插件。
+Codex 模式把一套工程纪律压进系统提示词，改变的是行为而不是能力：动手前先读仓库的布局、约定和构建测试命令；过程中用短句说明在做什么、发现了什么，闷头连调工具时用户也跟得上；出问题追到根因，不用重试或兜底掩盖；改动贴着周边代码，不做顺手重构；交付时说清改了什么、怎么验证的、哪条路还没验。提示词以 pinned `gpt-6.2-sol` 的 `instructions_template` 为唯一蓝本，`gpt-6.2-astra` 使用完全相同的模板；旧 5.x prompt 只作 DSH 缺口补丁参考。工具面以 `standard` 为基线，插件行只差四处（见下节，其中三处改变运行行为）；另有一个本地 CUA 组件和一条 Timeline 收尾契约，所以它的不同几乎全部来自提示词、本地插件和这两条产品契约。
 
 **适合**：在真实仓库里做多文件改动、排查缺陷、补测试、做代码审查，以及需要连续跑很多步的长任务。
 
@@ -72,14 +74,16 @@ Codex 模式把一套工程纪律压进系统提示词，改变的是行为而�
 
 ## 预设内容
 
-23 条插件行，与 dsh 自带的 `standard` 预设同构，只改四处：
+23 条插件行以 dsh 自带的 `standard` 预设为基线，插件行只改四处；另外两处是本地组件与行为契约：
 
 - `persona`：Codex 风格的身份、工作方式与交付格式
 - `tool-todo`：保留 `allowParallelInProgress: true`，并启用原生提醒 `reminder: { enabled: true, intervalSteps: 8 }`；`standard` 只开并行，不开提醒
 - `commentary-nudge`：本地插件，无正文的合格批次在下一步触发一次短提醒；每段沉默最多短提醒一次。从轮次开始或最近一条可见正文起满 60 秒，下一次合格续步提醒模型如实交代状态，即使没有新发现；持续沉默时长提醒至少相隔 60 秒。至少一个非跳过的根调用成功即可；跳过 `exit_plan_mode`、`ask_user_question`、`compress`、`wait_agent`。间隔可用 `intervalMs` 调整，`enabled: false` 可关闭
 - 去掉 `tool-plugin-manager` 与 `tool-plugin-market`：编码 Agent 不该顺手改自己的运行时
+- `computer-use`：本地组件，默认关；macOS 手动打开才挂载；非 macOS 打开会被拒绝并自关闭
+- Timeline 收尾：persona 要求交付物出现即关闭叶子，不建 `final-plan` 叶子
 
-最后一条与 `standard` 的差别只在写法：`standard` 也把这两行标成 `disabled: true`，运行效果相同。所以真正改变行为的只有前三处。
+前四条是插件行差异；其中最后一条与 `standard` 的差别只在写法：`standard` 也把这两行标成 `disabled: true`，运行效果相同。所以插件行里真正改变行为的只有前三处，后两条是本地组件与行为契约。
 
 播报要能被看见，还依赖 Web 端的一个设置：**设置 → 通用设置 → 收起后显示的回复** 保持默认的「全部回复」。选「仅最终回答」时，过程里的回复会随工具调用一起折进「已完成，用时 …」，提示词和插件都在正常工作，但界面上看不到。
 
@@ -98,7 +102,7 @@ DSH 没有原生 commentary 通道，插件只能检查同一条 assistant messa
 ├─ icon.svg
 ├─ locale/{en,zh}.json      # 插件卡片的 meta.title / meta.description
 ├─ plugins/commentary-nudge.js # 本地插件：下一步播报提醒；缺正文时在 pre-step 注入 notice，不拦截
-├─ plugins/computer-use.js  # 本地插件：macOS Computer Use 开关，默认关闭，挂官方 provider
+├─ plugins/computer-use.js  # 本地插件：CUA 开关，默认关；macOS 挂官方 provider，非 macOS 拒绝
 ├─ src/
 │  ├─ preset.template.yml   # 源码：预设骨架 + 两个 persona 占位符
 │  └─ persona/{prefix,suffix}.md
