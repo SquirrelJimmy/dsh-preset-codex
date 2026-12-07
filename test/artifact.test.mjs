@@ -74,6 +74,8 @@ test('persona 要求交付物出现即关闭叶子并禁止 final-plan 叶子', 
   assert.match(source, /close it with `timeline_tasks` in the same turn/);
   assert.match(source, /Never create a final-answer or final-plan leaf/);
   assert.match(source, /mark it `blocked` with the concrete condition/);
+  assert.match(source, /Keep leaf weights at 1/);
+  assert.match(source, /mark it `active` and put the condition in the note/);
   assert.match(source, /Never use `ask_user_question` to ask for permission/);
 });
 
