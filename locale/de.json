@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex",
+    "description": "Ein Coding-Modus für langfristige Arbeit in echten Repositories: Code lesen, bevor du änderst, Ursachen statt Symptome beheben, Diffs klein und präzise halten. Ideal für Änderungen über mehrere Dateien, Fehlersuche und Code-Review."
+  }
+}

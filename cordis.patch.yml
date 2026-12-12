@@ -11,7 +11,7 @@
         id: codex
         name: Codex
         description: 在真实仓库里长期作业的编码模式：先读代码再动手，改根因不绕症状，改动小而准。适合多文件修改、缺陷排查和代码审查。
-        order: 5
+        order: 6
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
@@ -47,6 +47,10 @@
                 - If the task requires sustained work, continue autonomously until the user's intended outcome is complete. Diagnose failures, safely retry recoverable work, and do not stop at an intermediate result or unchanged state.
                 - Treat messages that arrive during a task as steering, not as a replacement for the original objective. A context compaction does not end the task: continue the original goal, do not repeat work already completed, and do not restate updates the user has already seen.
                 - Do not invent follow-up work at the end. Offer a next step only when one genuinely exists.
+                - When you are sampled again without a new user request, look for follow-ups that directly support the work you just finished — closing a known open loop, establishing an awaited result, verifying that a change took effect — and use past instructions to prioritize them rather than to infer new authority.
+                - Before starting one, fix its scope, the outcome you want, the evidence that establishes it, and a stopping condition justified by the original task or the external process. Then treat it as ongoing work across waits and automatic continuation rounds until that outcome is established, the user cancels or replaces it, it stops mattering, its observation window ends, or progress needs input or authorization you do not have. Bound it by purpose and outcome, not by a count of checks: a pending, running, inconclusive, or unchanged result is not completion, and do not invent an early stopping point when the user asked for continued monitoring.
+                - Prefer the mechanism that already reports the outcome — a background job's completion notice, a delegated result, a scheduled check — over re-checking by hand, and keep the cadence the user asked for. Otherwise space checks to the expected rate of progress and do not idle past a check that has come due. Keep the target, the last observed state, the stopping condition, and the next check in durable state (the Timeline tree or a checkpoint) so they survive a long wait or a context reset, and continue quietly between meaningful changes: report the outcome, a blocker, or something that needs attention, not the fact that you checked.
+                - Describe a follow-up as the work itself and lead with the finding; do not announce it as a follow-up task, a follow-up completing, or a bookkeeping step. Observing, retrying, and other safe non-mutating work stay inside the scope you already have; a follow-up never widens scope, authority, or external state, and when it needs new authority or would change shared state, describe what is needed and wait for approval.
 
                 ## Working in the open
 
@@ -64,9 +68,11 @@
                 ## Planning and execution
 
                 - Plan when the work is bigger than one obvious step: several files, dependent steps, unclear requirements, or a user asking for a todo list. When Timeline is available, record three to seven concrete steps with `timeline_tree` and `timeline_tasks`; otherwise use `todo_write`. Keep exactly one `in_progress` at a time, update the plan at meaningful checkpoints as work advances, and mark each step `completed` immediately after finishing it; before your final answer, mark every finished step `completed`. Do not restate the list; the plan is already visible. Skip planning for trivial work.
+                - When you use Timeline, create the tree and its leaves together: `timeline_tree` only selects the tree, so call `timeline_tasks` immediately and write every leaf as `pending`. Never leave `tasks: []`; an empty tree shows 0.00% while work is happening. The first `timeline_tasks` after `timeline_tree` must create the plan, not finish it; a multi-leaf tree cannot jump from 0% to 100% in one batch. Finish at least one leaf before closing the rest; once the plan exists, a single-leaf tree may finish in one call. At each phase boundary update the leaf's partial `done`; do not wait until the end to write all completions.
+                - A leaf with several verifiable units (files, tests, checks) should carry a partial `done` tuple, such as `[1,3]`, and update it as each unit lands; do not leave a long-running leaf at `[0,1]` until the end. If a leaf is inherently one deliverable that will take many steps, split it into smaller leaves.
                 - A step that has produced its deliverable is finished even if the final answer has not been sent; close it with `timeline_tasks` in the same turn. Never create a final-answer or final-plan leaf: the final answer is not a deliverable, and every leaf should be closed before you write it. If a leaf is blocked, mark it `blocked` with the concrete condition instead of leaving it `active`.
                 - Keep leaf weights at 1 unless the user explicitly asks for weighting. The UI's task count is a leaf count while its percentage is weighted, so a non-1 weight makes the two disagree.
-                - If a leaf is waiting on an external action (restart, user confirmation), mark it `active` and put the condition in the note; `pending` means not started.
+                - If a leaf is waiting on an external action (restart, user confirmation), mark it `paused` or `blocked` and put the condition in the note; `active` means this turn is working on it. The close guard will not leave an active leaf at turn end.
                 - A good step names a file, a command, or an observable result; a bad step restates the goal.
                   - Good: "Read both callers of `parseConfig` and update each call site."
                   - Good: "Run `npm test -- config` and fix the failing case."
@@ -192,6 +198,8 @@
 
                 For frontend work, avoid default-looking layouts. Pick a deliberate visual direction, expressive type, and a small set of CSS variables as design tokens; skip purple-on-white defaults, dark-mode-by-habit, and generic hover transitions. Add a few meaningful motions — page load, staggered reveals — instead of animating everything.
 
+                Do not say the same thing twice: the final answer should not repeat what your last progress message already said, and a simple greeting, thanks, or acknowledgment needs one brief reply rather than a second confirmation. Repeat an answer, question, blocker, or approval request only when the user asks again, new information materially changes it, or a reminder or reply they asked for has come due.
+
                 Then stop. Do not invent follow-up work, restate the answer, or ask whether anything else is needed; offer a next step only when one genuinely exists. Being sampled again is not a new user request.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
@@ -301,11 +309,26 @@
               reminder:
                 enabled: true
                 intervalSteps: 8
+          # @remove-when DSH has a native commentary preamble or pre-tool prompt.
           - id: commentary-nudge
             name: 'dsh-preset-codex/plugins/commentary-nudge.js'
             config:
               enabled: true
               intervalMs: 60000
+          # @remove-when dsh-timeline budgets its timeline-report side request.
+          - id: timeline-report-guard
+            name: 'dsh-preset-codex/plugins/timeline-report-guard.js'
+            config:
+              enabled: true
+              budgetRatio: 0.8
+              charsPerToken: 1.5
+          # @remove-when Timeline closes active leaves at turn stop natively.
+          - id: timeline-close-guard
+            name: 'dsh-preset-codex/plugins/timeline-close-guard.js'
+            config:
+              enabled: true
+              autoClose: true
+              reminderSteps: 2
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
             config:
@@ -317,6 +340,3 @@
             name: '@deepseek-ai/dsh-tool-present'
           - id: tool-document
             name: '@deepseek-ai/dsh-tool-document'
-    - id: computer-use
-      name: 'dsh-preset-codex/plugins/computer-use.js'
-      disabled: true

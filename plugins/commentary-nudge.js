@@ -1,4 +1,11 @@
-/** Nudge the model on the next step after a silent root tool batch. */
+/**
+ * Nudge the model on the next step after a silent root tool batch.
+ *
+ * @remove-when DSH injects a native commentary preamble before the first tool
+ * call, or this reminder is replaced by a core per-turn pre-tool prompt.
+ * Upstream signal: a DSH release with a commentary channel or native pre-tool
+ * text injection. Remove this plugin row and file.
+ */
 
 import { randomUUID } from 'node:crypto';
 

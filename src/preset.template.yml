@@ -7,7 +7,7 @@
         id: codex
         name: Codex
         description: 在真实仓库里长期作业的编码模式：先读代码再动手，改根因不绕症状，改动小而准。适合多文件修改、缺陷排查和代码审查。
-        order: 5
+        order: 6
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
@@ -122,11 +122,26 @@
               reminder:
                 enabled: true
                 intervalSteps: 8
+          # @remove-when DSH has a native commentary preamble or pre-tool prompt.
           - id: commentary-nudge
             name: 'dsh-preset-codex/plugins/commentary-nudge.js'
             config:
               enabled: true
               intervalMs: 60000
+          # @remove-when dsh-timeline budgets its timeline-report side request.
+          - id: timeline-report-guard
+            name: 'dsh-preset-codex/plugins/timeline-report-guard.js'
+            config:
+              enabled: true
+              budgetRatio: 0.8
+              charsPerToken: 1.5
+          # @remove-when Timeline closes active leaves at turn stop natively.
+          - id: timeline-close-guard
+            name: 'dsh-preset-codex/plugins/timeline-close-guard.js'
+            config:
+              enabled: true
+              autoClose: true
+              reminderSteps: 2
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
             config:
@@ -138,6 +153,3 @@
             name: '@deepseek-ai/dsh-tool-present'
           - id: tool-document
             name: '@deepseek-ai/dsh-tool-document'
-    - id: computer-use
-      name: 'dsh-preset-codex/plugins/computer-use.js'
-      disabled: true

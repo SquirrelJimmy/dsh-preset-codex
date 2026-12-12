@@ -168,7 +168,7 @@ async function exerciseTurn(host, presentation, testContext) {
     await ctx.plugin(load('dsh-tool-registry-native'));
   }
   await ctx.plugin(AgentRegistry);
-  const loop = ctx.plugin(AgentLoop, { agents: [] });
+  const loop = ctx.plugin(AgentLoop);
   testContext.after(() => loop.dispose());
   await loop;
   await ctx.plugin(load('dsh-tool-todo'), {

@@ -1,8 +1,8 @@
 {
   "version": 1,
   "repository": "https://github.com/openai/codex.git",
-  "ref": "rust-v0.170.0",
-  "commit": "29eb79e9866b3262a777fdf8195c1b9e63684c91",
+  "ref": "main",
+  "commit": "640a5d9e2442628656617620ff45059c2c2aacc2",
   "files": {
     "reference/codex/base_instructions/default.md": {
       "upstream": "codex-rs/protocol/src/prompts/base_instructions/default.md",
@@ -66,8 +66,8 @@
     },
     "reference/codex/models-manager/models.json": {
       "upstream": "codex-rs/models-manager/models.json",
-      "sha256": "d50b6749506d97e5f334dbabcb666eb1689f423cf3e88cfabdcf3c536b873068",
-      "bytes": 667893
+      "sha256": "46a084eb29fd60c0c70794695f30cf0a427f02622e5c5888001bd010de64d8cb",
+      "bytes": 738512
     },
     "reference/codex/models-manager/prompt.md": {
       "upstream": "codex-rs/models-manager/prompt.md",
@@ -78,6 +78,11 @@
       "upstream": "codex-rs/prompts/templates/permissions/approval_policy/never.md",
       "sha256": "41c7931bac2391a24046362bd07615d5a3e73dca4672b911516fac99646be8c4",
       "bytes": 120
+    },
+    "reference/codex/permissions/approval_policy/never_full_access.md": {
+      "upstream": "codex-rs/prompts/templates/permissions/approval_policy/never_full_access.md",
+      "sha256": "b2bb5a539bfd10d2c299a3b947184f85d0cfc7098475d7da5c8979f1fa4a19d0",
+      "bytes": 36
     },
     "reference/codex/permissions/approval_policy/on_request.md": {
       "upstream": "codex-rs/prompts/templates/permissions/approval_policy/on_request.md",
@@ -116,8 +121,8 @@
     },
     "reference/codex/persistent_mode.md": {
       "upstream": "codex-rs/prompts/templates/persistent_mode.md",
-      "sha256": "03ff9da48abb85425514c42dad1b742312bc7e2d978d2941e9d2fd90560c2a27",
-      "bytes": 3376
+      "sha256": "919a2d44e70c4033c541662380fa09191db62efa74a304f33bd1e023e18d562c",
+      "bytes": 3367
     },
     "reference/codex/realtime/backend_prompt.md": {
       "upstream": "codex-rs/prompts/templates/realtime/backend_prompt.md",

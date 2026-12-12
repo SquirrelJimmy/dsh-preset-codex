@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,6 +11,25 @@ const read = (name) => readFileSync(path.join(root, name), 'utf8');
 
 const pkg = JSON.parse(read('package.json'));
 const artifact = read('cordis.patch.yml');
+
+/** 已安装的 dsh 版本；解析不到（如无 dsh 的 CI）时为 undefined。 */
+function resolveHostVersion() {
+  const configured = process.env.DSH_INSTALL_ROOT ?? process.env.DSH_INSTALL_DIR;
+  const anchors = configured === undefined
+    ? [import.meta.url, path.resolve(path.dirname(process.execPath), '../lib/dsh-test.cjs')]
+    : [path.resolve(configured, 'package.json')];
+  for (const anchor of anchors) {
+    try {
+      const manifest = createRequire(anchor).resolve('@deepseek-ai/dsh/package.json');
+      return JSON.parse(readFileSync(manifest, 'utf8')).version;
+    } catch (error) {
+      if (error.code !== 'MODULE_NOT_FOUND') throw error;
+    }
+  }
+  return undefined;
+}
+
+const hostVersion = resolveHostVersion();
 
 /** 预设里挂的插件行，顺序即产物顺序；改动这个列表等于改预设内容。 */
 const EXPECTED_PLUGINS = [
@@ -32,6 +52,8 @@ const EXPECTED_PLUGINS = [
   'tool-ask-user',
   'tool-todo',
   'commentary-nudge',
+  'timeline-report-guard',
+  'timeline-close-guard',
   'tool-web',
   'tool-cordis',
   'present',
@@ -75,16 +97,21 @@ test('persona 要求交付物出现即关闭叶子并禁止 final-plan 叶子', 
   assert.match(source, /Never create a final-answer or final-plan leaf/);
   assert.match(source, /mark it `blocked` with the concrete condition/);
   assert.match(source, /Keep leaf weights at 1/);
-  assert.match(source, /mark it `active` and put the condition in the note/);
+  assert.match(source, /mark it `paused` or `blocked` and put the condition in the note/);
   assert.match(source, /Never use `ask_user_question` to ask for permission/);
 });
 
-test('四处与 standard 的刻意差异仍在', () => {
+test('六处与 standard 的刻意差异仍在', () => {
   assert.match(artifact, /^ {14}allowParallelInProgress: true$/m);
   assert.match(artifact, /^ {14}reminder:$/m);
   assert.match(artifact, /^ {16}enabled: true$/m);
   assert.match(artifact, /^ {16}intervalSteps: 8$/m);
   assert.match(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/commentary-nudge\.js'$/m);
+  assert.match(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/timeline-report-guard\.js'$/m);
+  assert.match(artifact, /^ {14}budgetRatio: 0\.8$/m);
+  assert.match(artifact, /^ {14}charsPerToken: 1\.5$/m);
+  assert.match(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/timeline-close-guard\.js'$/m);
+  assert.match(artifact, /^ {14}autoClose: true$/m);
   assert.doesNotMatch(artifact, /^ +name: ['"]?@deepseek-ai\/dsh-plugin-manager\/tools['"]? *$/m);
   assert.doesNotMatch(artifact, /^ +name: ['"]?@deepseek-ai\/dsh-plugin-market\/tools['"]? *$/m);
 });
@@ -92,52 +119,33 @@ test('四处与 standard 的刻意差异仍在', () => {
 test('本地插件随包发布且可加载', async () => {
   assert.ok(pkg.files.includes('plugins/*.js'));
   assert.ok('./plugins/*.js' in pkg.exports);
-  for (const plugin of ['commentary-nudge', 'computer-use']) {
+  for (const plugin of ['commentary-nudge', 'timeline-close-guard', 'timeline-report-guard']) {
     assert.ok(existsSync(path.join(root, `plugins/${plugin}.js`)), `缺少 plugins/${plugin}.js`);
     const mod = await import(`${pkg.name}/plugins/${plugin}.js`);
     assert.equal(typeof mod.apply, 'function', `${plugin} 没有导出 apply`);
   }
 });
 
-test('bundle 内置默认关闭的 Computer Use 组件', () => {
-  assert.match(artifact, /^ {4}- id: computer-use$/m);
-  assert.match(artifact, /^ {6}name: 'dsh-preset-codex\/plugins\/computer-use\.js'$/m);
-  assert.match(artifact, /^ {6}disabled: true$/m);
+test('engines.dsh 跟随已安装的 dsh 版本', (t) => {
+  if (hostVersion === undefined) return t.skip('未找到已安装的 dsh，跳过版本范围检查');
+  assert.equal(
+    pkg.engines.dsh,
+    `^${hostVersion}`,
+    'engines.dsh 必须跟随已安装的 dsh 版本，否则 bundle 会被整层跳过',
+  );
 });
 
-test('Computer Use 依赖声明完整', () => {
-  assert.match(pkg.peerDependencies['@deepseek-ai/dsh-computer-use'], /\^0\.2\.3-alpha\.4/);
-  assert.match(pkg.peerDependencies['@deepseek-ai/dsh-cua-macos'], /\^0\.2\.3-alpha\.4/);
-  assert.equal(pkg.peerDependenciesMeta['@deepseek-ai/dsh-cua-macos'].optional, true);
-});
-
-test('Computer Use 在非 macOS 拒绝启用并自禁用', () => {
-  const source = read('plugins/computer-use.js');
-  assert.match(source, /const COMPONENT_NAME = 'dsh-preset-codex\/plugins\/computer-use\.js'/);
-  assert.match(source, /process\.platform !== 'darwin'/);
-  assert.match(source, /queueMicrotask\(\(\) => \{/);
-  assert.match(source, /disableSelf\(ctx\)/);
-  assert.match(source, /blockSystemInput: false/);
-  assert.ok(!/cuaInputPreference/.test(source));
-});
-
-test('Computer Use 组件通过 Loader 解析 DSH 包', () => {
-  const source = read('plugins/computer-use.js');
-  assert.match(source, /const REGISTRY_PACKAGE = '@deepseek-ai\/dsh-computer-use'/);
-  assert.match(source, /const PROVIDER_PACKAGE = '@deepseek-ai\/dsh-cua-macos'/);
-  assert.match(source, /ctx\.loader\.import\(REGISTRY_PACKAGE\)/);
-  assert.match(source, /ctx\.loader\.import\(PROVIDER_PACKAGE\)/);
-  assert.ok(!/await import\('@deepseek-ai\/dsh-computer-use'\)/.test(source));
-  assert.ok(!/await import\('@deepseek-ai\/dsh-cua-macos'\)/.test(source));
+test('保持零依赖：不声明 dependencies / optionalDependencies / peerDependencies', () => {
   assert.equal(pkg.dependencies, undefined);
   assert.equal(pkg.optionalDependencies, undefined);
+  assert.equal(pkg.peerDependencies, undefined, 'CUA 交给官方组合包后不应再有 peer 依赖');
 });
 
 test('locale 覆盖同一组语言，且 meta 字段非空', () => {
   const languages = readdirSync(path.join(root, 'locale'))
     .filter((name) => name.endsWith('.json'))
     .map((name) => path.basename(name, '.json'));
-  assert.deepEqual(languages.sort(), ['en', 'zh']);
+  assert.deepEqual(languages.sort(), ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh']);
 
   for (const lang of languages) {
     const meta = JSON.parse(read(`locale/${lang}.json`)).meta;

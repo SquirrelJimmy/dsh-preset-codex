@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex",
+    "description": "Um modo de programação para trabalho de longo prazo em repositórios reais: leia o código antes de editar, corrija a causa raiz em vez dos sintomas e mantenha o diff pequeno e preciso. Ideal para mudanças em vários arquivos, depuração e revisão de código."
+  }
+}

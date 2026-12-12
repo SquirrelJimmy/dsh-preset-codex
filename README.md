@@ -2,9 +2,28 @@
 
 把 Codex 的提示词适配成 DeepSeek Harness 的 Agent 预设，以 bundle 分发。安装后在「设置 → Agent 预设 → 自定义」里出现 **Codex**，新建任务时可直接选用。
 
+## 产品定位
+
+这是把 Codex 的提示词适配成 DSH Agent 预设，不是 DSH 分支，也不是把 Codex 的运行时能力整体搬过来。三条基线：
+
+- 提示词：pinned `gpt-6.2-sol` 的 `instructions_template` 是唯一蓝本；DSH 没有的载体按「新版蓝本 → DSH 等价载体 → 旧 5.x 做法 → 丢弃」替换，丢弃项必须进 `docs/adaptation.md`。
+- 工具面：以 `standard` 预设为快照，保留六处产品差异；Timeline 两条契约是本地兼容层，不是新工具，也不改原生包。CUA 不在本仓库，用官方 `@deepseek-ai/dsh-cua-bundle`。
+- 修复边界：本地只补 DSH 当前缺口；每个修复在源码 `@remove-when` 和 `docs/adaptation.md` 的退出条件表里写明官方修复信号与移除动作。官方修好后应删掉本地补丁，不长期分叉。
+
+默认预设仍是 `standard`，本预设不抢默认；Web 端预设列表只读，改本预设只能改源码再重启。
+
+## 升级基线
+
+| 层 | 当前基线 | 核对方式 |
+| --- | --- | --- |
+| DSH | `0.3.0-rc.1` | 与 `standard.patch.yml` 对齐；`npm test` 比对 `engines.dsh` |
+| Codex 提示词 | `29eb79e9866b3262a777fdf8195c1b9e63684c91` 的 `gpt-6.2-sol` | `npm run upstream:check` |
+| 工具面 | `standard` 24 行 + 六处产品差异（25 行产物） | `test/artifact.test.mjs` |
+| 本地兼容 | 3 个本地插件 + Timeline 契约（CUA 交给官方组合包） | `docs/adaptation.md` 退出条件表 |
+
 ## 安装
 
-需要 DeepSeek Harness `0.2.3-alpha.4` 或更新版本；办公工具从 `0.2.3-alpha.3` 起改名为 `tool-document`，预设同时使用新增的 `tool-cordis`。
+需要 DeepSeek Harness `0.3.0-rc.1` 或更新版本；办公工具从 `0.2.3-alpha.3` 起改名为 `tool-document`，预设同时使用新增的 `tool-cordis`。
 
 bundle 装在 profile 里，Web 与 Desktop 是两套 profile，要各装一次。命令都走 pnpm，`pnpm` 不在 `PATH` 上会直接退出（127）。
 
@@ -44,22 +63,47 @@ dsh plugin --profile desktop remove dsh-preset-codex
 
 bundle 的 patch 只在启动时合成为入口列表：新装、改 bundle 里的 YAML、升级版本，都要重启 dsh（Desktop 重新打开）才生效。`dsh plugin add` 会改写 profile 的 `dsh.profile.bundles`，但这不会触发 bundle 层的重新合成。
 
-## Computer Use（可选，默认关闭）
+## Computer Use（交给官方组合包，本仓库不再内置）
 
-本 bundle 在插件详情页内置一个默认关闭的 Computer Use 组件 `dsh-preset-codex/plugins/computer-use.js`。所有平台默认关闭；macOS 上手动打开后，会先自动停用官方 Computer Use 的 provider 与 registry 两行，再挂载官方 macOS provider，并以 `agentPreset: false` 注册，因此 Codex 预设和 PTC 预设都能使用 `cua` 工具与指引；关闭组件后 provider、registry 和工具一并恢复原状。
+DSH 0.3.0-rc.1 起，官方 `@deepseek-ai/dsh-cua-bundle` 已经具备平台门控和真实开关，本仓库因此删掉了原来的本地组件 `plugins/computer-use.js`、预设里的 `computer-use` 行和两个 optional peer 依赖：同样的能力不再需要自己维护，也不再依赖 loader 的私有字段。
 
-1. 安装本 bundle 后重启 dsh（Desktop 重新打开）。
-2. 打开 **设置 → 插件**，进入 `dsh-preset-codex` 详情页，在「包含的组件」里打开 `dsh-preset-codex/plugins/computer-use.js`。
-3. 首次使用按系统提示完成辅助功能与屏幕录制授权。
-4. 官方 **Computer Use** 组合包可以保持启用：打开本组件时会自动停用官方 macOS provider 与 registry 两行并接管；关闭本组件后会恢复官方两行的原状态，不需要手动来回切换。
+1. 打开 **设置 → 插件 → 实验性插件**，开启 **自动电脑操作**（`@deepseek-ai/dsh-cua-bundle`）。
+2. macOS / Windows 首次使用按系统提示完成辅助功能与屏幕录制授权；权限页、设置向导和签名 helper 都由官方包提供。
+3. 官方默认 `agentPreset: ptc`：只有 PTC 预设拿到原始 `cua`，其它预设（含 Codex）拿到 `cua_run_code`。
 
-组件不接官方 `ui-cua` 的 `cuaInputPreference` 链：打开这个组件就是 CUA 总开关。挂载时强制 `blockSystemInput: false`，系统输入仍由 provider 的 `requireSystemInputApproval`（默认 true）审批。
+要让**所有预设**都用原始 `cua`，在 profile 的 `cordis.patch.yml` 里按 id 覆盖那一行的 config（patch 层按 id 替换整个 config）：
 
-非 macOS 上组件行仍会显示；打开会立即自动关闭并报错，不加载 provider，也不暴露 `cua` 工具。DSH 插件管理器没有平台级置灰，开关可能被点一次，随后回到关闭；真正的置灰需要改原生 UI，本仓库不做。
+```yaml
+- id: cua-macos
+  config:
+    agentPreset: false
+```
+
+`agentPreset: false` 的语义是「全局注册原始 `cua`」，出自 `dsh-cua-macos` 的 README。组合包没启用时这条 patch 是被静默忽略还是报错，本仓库尚未实测，建议先开启组合包再加。
+
+Linux 等不支持平台的机器上，官方组合包声明了 `platforms: ["darwin","win32"]`，启动器直接不合成，这段配置不会生效，也不影响其它功能。
+
+## Timeline 报告 guard（可关闭）
+
+本预设内置 `dsh-preset-codex/plugins/timeline-report-guard.js`，只处理 Timeline 的 `timeline-report` side request，不改 `dsh-timeline` 本体，也不替换 Timeline 工具。它按当前模型的 `contextWindow` 计算字符预算，保留 system 消息和最近的完整 turn，tool call 与 tool result 不拆开；被省略的早期消息会以一条 notice 告知模型。
+
+`config.enabled: false` 或从 `src/preset.template.yml` 删除这一行即可关闭，Timeline 恢复原生行为。官方修复 side request 超限后，直接关闭或删除这一行即可，不需要改 `dsh-timeline`。预算可用 `budgetRatio`、`reserveTokens`、`charsPerToken`、`maxChars` 调整；默认按 1.5 字符/token 保守估算，中文/代码会话保持 1.5–2，英文为主可调到 3–4。
+
+## Timeline 收尾 guard（强制）
+
+本预设内置 `dsh-preset-codex/plugins/timeline-close-guard.js`。它在 `agent/turn-stopping` 检查当前树：第一次发现 active 叶子时，用 `agent.steer` 强制本轮再跑一步，要求模型调用 `timeline_tasks` 收尾；如果下一步仍有 active 叶子，guard 直接写入 Timeline，把叶子标成 `done` 并追加 `[timeline-close-guard] auto-closed ...; verify.` 备注。
+
+它还在每个成功的非 Timeline 工具调用后计数；连续 `reminderSteps` 次没有成功的 `timeline_tasks` 时，在下一次请求的 system prompt 里加入一条不可见提醒，要求模型先更新 active 叶子。默认 `reminderSteps: 2`，即每两个工具步提醒一次；提醒不进入聊天记录，不是工具失败，也不会拒绝或重试工具。`timeline_tasks` 成功会清零计数。`timeline_tree` 建出空树时会在下一次请求立即提醒补叶子，避免空树一直显示 0.00%。
+
+另有一条独立的 `tools/pre-execute` 节奏校验：树为空时，第一次 `timeline_tasks` 不能出现 done 叶子；多叶子树不能从 0% 一次跳到 100%。违反时返回真实协议错误，要求先建计划或先完成至少一个叶子；已建计划的单叶子树允许一次完成。这条校验不改其余任务语义。
+
+进度数字按 `done[0]/done[1]` 计算。叶子有多个可验证单元时，用 partial `done`（如 `[1,3]`）逐步推进，不要长期停在 `[0,1]` 等整个叶子完成；单一长交付物拆成更小的叶子。guard 不替模型猜完成，自动猜会制造假进度。
+
+它只处理 active 叶子，`pending`/`paused`/`blocked` 不动；`autoClose: false` 只强制提醒、不自动关闭，`enabled: false` 完全关闭。这个 guard 是“0/5 进行中”不再静默结束的兜底；模型仍应在每个交付物出现时主动关闭叶子。
 
 ## 预设说明
 
-Codex 模式把一套工程纪律压进系统提示词，改变的是行为而不是能力：动手前先读仓库的布局、约定和构建测试命令；过程中用短句说明在做什么、发现了什么，闷头连调工具时用户也跟得上；出问题追到根因，不用重试或兜底掩盖；改动贴着周边代码，不做顺手重构；交付时说清改了什么、怎么验证的、哪条路还没验。提示词以 pinned `gpt-6.2-sol` 的 `instructions_template` 为唯一蓝本，`gpt-6.2-astra` 使用完全相同的模板；旧 5.x prompt 只作 DSH 缺口补丁参考。工具面以 `standard` 为基线，插件行只差四处（见下节，其中三处改变运行行为）；另有一个本地 CUA 组件和一条 Timeline 收尾契约，所以它的不同几乎全部来自提示词、本地插件和这两条产品契约。
+Codex 模式把一套工程纪律压进系统提示词，改变的是行为而不是能力：动手前先读仓库的布局、约定和构建测试命令；过程中用短句说明在做什么、发现了什么，闷头连调工具时用户也跟得上；出问题追到根因，不用重试或兜底掩盖；改动贴着周边代码，不做顺手重构；交付时说清改了什么、怎么验证的、哪条路还没验。提示词以 pinned `gpt-6.2-sol` 的 `instructions_template` 为唯一蓝本，`gpt-6.2-astra` 使用完全相同的模板；旧 5.x prompt 只作 DSH 缺口补丁参考。工具面以 `standard` 为基线，插件行只差六处（见下节，其中五处改变运行行为）；另有一条 Timeline 收尾与节奏契约，所以它的不同几乎全部来自提示词、本地插件和这条产品契约。
 
 **适合**：在真实仓库里做多文件改动、排查缺陷、补测试、做代码审查，以及需要连续跑很多步的长任务。
 
@@ -74,16 +118,17 @@ Codex 模式把一套工程纪律压进系统提示词，改变的是行为而�
 
 ## 预设内容
 
-23 条插件行以 dsh 自带的 `standard` 预设为基线，插件行只改四处；另外两处是本地组件与行为契约：
+25 条插件行以 dsh 自带的 `standard` 预设为基线，插件行只改六处；另外一处是 Timeline 行为契约（CUA 已交给官方组合包）：
 
 - `persona`：Codex 风格的身份、工作方式与交付格式
 - `tool-todo`：保留 `allowParallelInProgress: true`，并启用原生提醒 `reminder: { enabled: true, intervalSteps: 8 }`；`standard` 只开并行，不开提醒
 - `commentary-nudge`：本地插件，无正文的合格批次在下一步触发一次短提醒；每段沉默最多短提醒一次。从轮次开始或最近一条可见正文起满 60 秒，下一次合格续步提醒模型如实交代状态，即使没有新发现；持续沉默时长提醒至少相隔 60 秒。至少一个非跳过的根调用成功即可；跳过 `exit_plan_mode`、`ask_user_question`、`compress`、`wait_agent`。间隔可用 `intervalMs` 调整，`enabled: false` 可关闭
+- `timeline-report-guard`：本地插件，只裁 Timeline 的 `timeline-report` side request；按模型上下文预算保留最近完整 turn，system 与 tool 对不拆；`enabled: false` 或删除该行即可恢复原生行为
+- `timeline-close-guard`：本地插件，在轮次结束前强制收尾 active 叶子；第一次 steer，第二次仍未收尾就自动关闭并留复核备注；`autoClose: false`/`enabled: false` 可降级
 - 去掉 `tool-plugin-manager` 与 `tool-plugin-market`：编码 Agent 不该顺手改自己的运行时
-- `computer-use`：本地组件，默认关；macOS 手动打开才挂载；非 macOS 打开会被拒绝并自关闭
 - Timeline 收尾：persona 要求交付物出现即关闭叶子，不建 `final-plan` 叶子
 
-前四条是插件行差异；其中最后一条与 `standard` 的差别只在写法：`standard` 也把这两行标成 `disabled: true`，运行效果相同。所以插件行里真正改变行为的只有前三处，后两条是本地组件与行为契约。
+前六条是插件行差异；其中最后一条（去掉两行）是能力裁剪，其余五条改变运行行为。Timeline 收尾是另外一处本地行为契约。
 
 播报要能被看见，还依赖 Web 端的一个设置：**设置 → 通用设置 → 收起后显示的回复** 保持默认的「全部回复」。选「仅最终回答」时，过程里的回复会随工具调用一起折进「已完成，用时 …」，提示词和插件都在正常工作，但界面上看不到。
 
@@ -100,13 +145,14 @@ DSH 没有原生 commentary 通道，插件只能检查同一条 assistant messa
 ├─ AGENTS.md                # 维护准则：改这个仓库之前先读
 ├─ LICENSE
 ├─ icon.svg
-├─ locale/{en,zh}.json      # 插件卡片的 meta.title / meta.description
+├─ locale/{de,en,es,fr,ja,pt,ru,zh}.json # 插件卡片的 meta.title / meta.description
 ├─ plugins/commentary-nudge.js # 本地插件：下一步播报提醒；缺正文时在 pre-step 注入 notice，不拦截
-├─ plugins/computer-use.js  # 本地插件：CUA 开关，默认关；macOS 挂官方 provider，非 macOS 拒绝
+├─ plugins/timeline-close-guard.js # 本地插件：轮次结束强制收尾 active 叶子
+├─ plugins/timeline-report-guard.js # 本地插件：Timeline side request 预算；可关闭，不改原生 Timeline
 ├─ src/
 │  ├─ preset.template.yml   # 源码：预设骨架 + 两个 persona 占位符
 │  └─ persona/{prefix,suffix}.md
-├─ test/{artifact,commentary-nudge,upstream}.test.mjs # 零依赖测试：产物新鲜度、预设行、元数据契约、插件行为、同步映射
+├─ test/{artifact,commentary-nudge,timeline-close-guard,timeline-report-guard,upstream}.test.mjs # 零依赖测试：产物新鲜度、预设行、元数据契约、插件行为、同步映射
 ├─ reference/codex/         # 上游提示词存档（不参与构建、不进包）
 ├─ reference/upstream.json  # 上次同步的上游提交与文件清单
 ├─ docs/adaptation.md       # 与上游的逐条映射
@@ -141,7 +187,7 @@ npm run upstream:sync -- --ref <sha> # 指定分支、标签或提交
 
 `locale/*.json` 只作用于插件页那张 bundle 卡片。Agent 预设卡片上的名字与描述取自 `cordis.patch.yml`，而 dsh 对非内置预设**不做翻译**（`presetDisplayText` 直接返回声明文本），所以那里只能写一种语言。
 
-本仓库让三处文案保持同一句话——产物里的 `description`、`locale/zh.json`、`package.json`——英文只出现在 `locale/en.json`。改文案时三处一起改，`npm test` 会盯着它们是否还一致。
+本仓库让三处文案保持同一句话——产物里的 `description`、`locale/zh.json`、`package.json`；其余七种语言各写自己的 `locale/<lang>.json`，语言清单与官方组合包对齐（de/en/es/fr/ja/pt/ru/zh）。改文案时这三处一起改，`npm test` 会盯着它们是否一致，并检查八个语言文件的 `meta.title` 与 `meta.description` 都不为空。
 
 ## 升级
 

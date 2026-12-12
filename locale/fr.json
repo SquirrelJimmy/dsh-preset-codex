@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex",
+    "description": "Un mode de programmation pour le travail de longue haleine dans de vrais dépôts : lire le code avant de modifier, corriger la cause racine plutôt que les symptômes, garder un diff petit et précis. Idéal pour les modifications multi-fichiers, le débogage et la revue de code."
+  }
+}
