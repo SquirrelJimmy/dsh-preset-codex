@@ -23,14 +23,14 @@
 | 同步上游提示词 | `npm run upstream:check` 看差异，`npm run upstream:sync` 写入 `reference/` |
 | 发版 | `package.json` 的 `version` 递增，`npm test` 与 `npm pack --dry-run` 通过 |
 
-插件列表以 `standard` 为基线；差异是产品决策，不追求表面同构。当前插件行差异是六处：`persona` 换成 Codex 文本、`tool-todo` 启用原生 reminder、加入本地 `commentary-nudge` 插件、加入本地 `timeline-report-guard` 插件、加入本地 `timeline-close-guard` 插件、去掉 `tool-plugin-manager` 与 `tool-plugin-market`；另有一条 Timeline 收尾与节奏契约。CUA 不在本仓库：用官方 `@deepseek-ai/dsh-cua-bundle`。新增差异前先想清楚是否真的需要，并把理由记进 `docs/adaptation.md` 的偏差账本。
+插件列表以 `standard` 为基线；差异是产品决策，不追求表面同构。当前插件行差异是五处：`persona` 换成 Codex 文本、`tool-todo` 启用原生 reminder、加入本地 `codex-guard` 插件（节奏、检查点与收尾提醒合成一个，只改下一次请求的 system 消息）、加入本地 `timeline-report-guard` 插件、去掉 `tool-plugin-manager` 与 `tool-plugin-market`；另有一条 Timeline 收尾契约写在 persona 里。CUA 不在本仓库：用官方 `@deepseek-ai/dsh-cua-bundle`。新增差异前先想清楚是否真的需要，并把理由记进 `docs/adaptation.md` 的偏差账本。
 
 ## 提交前校验
 
 ```bash
 node scripts/build.mjs --check    # 产物与源码一致
 npm test                          # 产物新鲜度、预设行、文案一致性、manifest 契约
-npm pack --dry-run                # 产物应只有 10 个文件（含自动附带的 LICENSE）
+npm pack --dry-run                # 产物应只有 15 个文件（含自动附带的 LICENSE 与 8 个 locale）
 ```
 
 若默认缓存目录不可写导致 `npm` 报 EACCES，给 `--cache` 指一个可写目录即可。

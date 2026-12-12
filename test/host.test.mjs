@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import * as commentaryNudge from '../plugins/commentary-nudge.js';
+import * as codexGuard from '../plugins/codex-guard.js';
 
 const cliPackage = '@deepseek-ai/dsh';
 const cliManifest = `${cliPackage}/package.json`;
@@ -151,6 +151,7 @@ async function exerciseTurn(host, presentation, testContext) {
   await ctx.plugin(SessionProjectionRegistry);
   await ctx.plugin(SystemPrompt);
   await ctx.plugin(ToolRuntime);
+  ctx.provide('timeline', { stateOf: () => ({ view: { activeTreeId: undefined, trees: [] } }) });
   if (ptc) {
     ctx.provide('workingDirectory', { ensure: () => process.cwd() });
     ctx.provide('ptcRuntime', {
@@ -183,7 +184,7 @@ async function exerciseTurn(host, presentation, testContext) {
     return decision;
   });
   ctx.on('tools/result', (exec, result) => results.push({ exec, result }));
-  await ctx.plugin(commentaryNudge, { now: () => clock });
+  await ctx.plugin(codexGuard, { now: () => clock });
   ctx.tools.register(defineTool({
     name: 'host_probe',
     description: 'Exercise the installed tool invocation pipeline',
@@ -210,22 +211,20 @@ async function exerciseTurn(host, presentation, testContext) {
   assert.equal(requests.length, 3, `Expected one final model request: ${JSON.stringify(turnEnds.map((event) => event.data))}`);
   assert.deepEqual(stepEntries.map(({ step }) => step), [1, 2, 3]);
   const continuation = stepEntries[2];
-  assert.deepEqual(continuation.input.map((message) => message.source.kind), ['host-fixture']);
-  assert.deepEqual(continuation.output.map((message) => message.source.kind).sort(), ['commentary-nudge', 'host-fixture']);
+  const surfaceKinds = (messages) => messages.map((message) => message.source.kind).filter((kind) => kind !== 'runtime-context');
+  assert.deepEqual(surfaceKinds(continuation.input), ['host-fixture']);
+  assert.deepEqual(surfaceKinds(continuation.output), ['host-fixture']);
   assert.deepEqual(continuation.output[0], continuation.input[0]);
-  const noticeText = (kind, form = 'notice') => {
-    const notice = continuation.output.find((message) => message.source.kind === kind);
-    assert.equal(notice.source.form, form);
-    return textOf(notice.content);
-  };
-  assert.match(noticeText('commentary-nudge'), /without a visible progress update/);
-  for (const kind of ['commentary-nudge']) {
-    const persisted = events.find((event) => event.type === 'user/message' && event.data.source.kind === kind);
-    assert.equal(typeof persisted?.data.id, 'string', `${kind} must persist an identified user message`);
-    assert.ok(persisted.data.id.length > 0, `${kind} must persist a nonempty message ID`);
-  }
-  const modelInput = requests[2].messages.map((message) => textOf(message.content)).join('\n');
-  for (const expected of [probeText, noticeText('commentary-nudge')]) {
+  assert.equal(
+    events.filter((event) => event.type === 'user/message' && event.data.source.kind === 'codex-guard').length,
+    0,
+    'codex-guard must not persist a message',
+  );
+  const modelInput = [
+    textOf(requests[2].system?.content ?? []),
+    ...requests[2].messages.map((message) => textOf(message.content)),
+  ].join('\n');
+  for (const expected of [probeText, 'without a visible progress update']) {
     assert.equal(modelInput.split(expected).length - 1, 1, `Expected this text once in the continuation: ${expected}`);
   }
   assert.deepEqual(turnEnds.map((event) => event.data.reason.kind), ['completed']);

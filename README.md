@@ -7,7 +7,7 @@
 这是把 Codex 的提示词适配成 DSH Agent 预设，不是 DSH 分支，也不是把 Codex 的运行时能力整体搬过来。三条基线：
 
 - 提示词：pinned `gpt-6.2-sol` 的 `instructions_template` 是唯一蓝本；DSH 没有的载体按「新版蓝本 → DSH 等价载体 → 旧 5.x 做法 → 丢弃」替换，丢弃项必须进 `docs/adaptation.md`。
-- 工具面：以 `standard` 预设为快照，保留六处产品差异；Timeline 两条契约是本地兼容层，不是新工具，也不改原生包。CUA 不在本仓库，用官方 `@deepseek-ai/dsh-cua-bundle`。
+- 工具面：以 `standard` 预设为快照，保留五处产品差异；节奏守卫与 Timeline 预算契约是本地兼容层，不是新工具，也不改原生包。CUA 不在本仓库，用官方 `@deepseek-ai/dsh-cua-bundle`。
 - 修复边界：本地只补 DSH 当前缺口；每个修复在源码 `@remove-when` 和 `docs/adaptation.md` 的退出条件表里写明官方修复信号与移除动作。官方修好后应删掉本地补丁，不长期分叉。
 
 默认预设仍是 `standard`，本预设不抢默认；Web 端预设列表只读，改本预设只能改源码再重启。
@@ -18,8 +18,8 @@
 | --- | --- | --- |
 | DSH | `0.3.0-rc.1` | 与 `standard.patch.yml` 对齐；`npm test` 比对 `engines.dsh` |
 | Codex 提示词 | `29eb79e9866b3262a777fdf8195c1b9e63684c91` 的 `gpt-6.2-sol` | `npm run upstream:check` |
-| 工具面 | `standard` 24 行 + 六处产品差异（25 行产物） | `test/artifact.test.mjs` |
-| 本地兼容 | 3 个本地插件 + Timeline 契约（CUA 交给官方组合包） | `docs/adaptation.md` 退出条件表 |
+| 工具面 | `standard` 24 行 + 五处产品差异（24 行产物） | `test/artifact.test.mjs` |
+| 本地兼容 | 2 个本地插件 + Timeline 契约（CUA 交给官方组合包） | `docs/adaptation.md` 退出条件表 |
 
 ## 安装
 
@@ -89,21 +89,25 @@ Linux 等不支持平台的机器上，官方组合包声明了 `platforms: ["da
 
 `config.enabled: false` 或从 `src/preset.template.yml` 删除这一行即可关闭，Timeline 恢复原生行为。官方修复 side request 超限后，直接关闭或删除这一行即可，不需要改 `dsh-timeline`。预算可用 `budgetRatio`、`reserveTokens`、`charsPerToken`、`maxChars` 调整；默认按 1.5 字符/token 保守估算，中文/代码会话保持 1.5–2，英文为主可调到 3–4。
 
-## Timeline 收尾 guard（强制）
+## Codex 守卫（节奏与收尾）
 
-本预设内置 `dsh-preset-codex/plugins/timeline-close-guard.js`。它在 `agent/turn-stopping` 检查当前树：第一次发现 active 叶子时，用 `agent.steer` 强制本轮再跑一步，要求模型调用 `timeline_tasks` 收尾；如果下一步仍有 active 叶子，guard 直接写入 Timeline，把叶子标成 `done` 并追加 `[timeline-close-guard] auto-closed ...; verify.` 备注。
+本预设内置 `dsh-preset-codex/plugins/codex-guard.js`，把原来两个本地插件（`commentary-nudge`、`timeline-close-guard`）合成一个。它只提醒，不拦截：不 `deny` 工具、不 `steer`、不写 Timeline，也不创建任何 `user` 角色消息。
 
-它还在每个成功的非 Timeline 工具调用后计数；连续 `reminderSteps` 次没有成功的 `timeline_tasks` 时，在下一次请求的 system prompt 里加入一条不可见提醒，要求模型先更新 active 叶子。默认 `reminderSteps: 2`，即每两个工具步提醒一次；提醒不进入聊天记录，不是工具失败，也不会拒绝或重试工具。`timeline_tasks` 成功会清零计数。`timeline_tree` 建出空树时会在下一次请求立即提醒补叶子，避免空树一直显示 0.00%。
+三个职责共享每会话一份状态：
 
-另有一条独立的 `tools/pre-execute` 节奏校验：树为空时，第一次 `timeline_tasks` 不能出现 done 叶子；多叶子树不能从 0% 一次跳到 100%。违反时返回真实协议错误，要求先建计划或先完成至少一个叶子；已建计划的单叶子树允许一次完成。这条校验不改其余任务语义。
+1. **节奏**：一轮里连续两个工具批次没有可见正文，或距轮次开始/最近正文满 60 秒，就在下一次请求里提醒模型交代现状；每段沉默每轮最多一次短提醒。
+2. **检查点**：每 `reminderSteps`（默认 2）次非 Timeline 工具调用后，点名当前未完成的叶子，要求先更新 `timeline_tasks`；树是空的则在下一次请求立即提醒补叶子。检查点按「有未完成叶子」触发，全 `pending` 的树也算，不再因为 `active` 为 0 而静默。
+3. **收尾**：轮次结束时记住仍处于 `pending`/`active`/`paused`/`blocked` 的叶子，下一轮第一次请求再提醒一次；不重复、不跨会话。
 
-进度数字按 `done[0]/done[1]` 计算。叶子有多个可验证单元时，用 partial `done`（如 `[1,3]`）逐步推进，不要长期停在 `[0,1]` 等整个叶子完成；单一长交付物拆成更小的叶子。guard 不替模型猜完成，自动猜会制造假进度。
+提醒只追加到该会话下一次模型请求的 system 消息里：不落库、不进聊天记录、不是工具失败，也不会被当成用户消息。代价是只能在下一次请求时出现，模型正在推理或卡在阻塞工具里时插不进去。
 
-它只处理 active 叶子，`pending`/`paused`/`blocked` 不动；`autoClose: false` 只强制提醒、不自动关闭，`enabled: false` 完全关闭。这个 guard 是“0/5 进行中”不再静默结束的兜底；模型仍应在每个交付物出现时主动关闭叶子。
+配置：`enabled: false` 关闭；`reminderSteps` 调检查点间隔；`commentaryMs` 调沉默阈值；`turnStartReminder: false` 关掉跨轮收尾提醒。
+
+旧版 `timeline-close-guard` 的 `tools/pre-execute` 节奏校验（空树首批不能 done、不能 0% 直接跳 100%）已移除：它返回真实协议错误，用户会看到错误卡片，与本插件「只提醒、不报错」的定位冲突。进度仍按 `done[0]/done[1]` 计算，叶子有多个可验证单元时用 partial `done` 逐步推进，单一长交付物拆成更小的叶子。
 
 ## 预设说明
 
-Codex 模式把一套工程纪律压进系统提示词，改变的是行为而不是能力：动手前先读仓库的布局、约定和构建测试命令；过程中用短句说明在做什么、发现了什么，闷头连调工具时用户也跟得上；出问题追到根因，不用重试或兜底掩盖；改动贴着周边代码，不做顺手重构；交付时说清改了什么、怎么验证的、哪条路还没验。提示词以 pinned `gpt-6.2-sol` 的 `instructions_template` 为唯一蓝本，`gpt-6.2-astra` 使用完全相同的模板；旧 5.x prompt 只作 DSH 缺口补丁参考。工具面以 `standard` 为基线，插件行只差六处（见下节，其中五处改变运行行为）；另有一条 Timeline 收尾与节奏契约，所以它的不同几乎全部来自提示词、本地插件和这条产品契约。
+Codex 模式把一套工程纪律压进系统提示词，改变的是行为而不是能力：动手前先读仓库的布局、约定和构建测试命令；过程中用短句说明在做什么、发现了什么，闷头连调工具时用户也跟得上；出问题追到根因，不用重试或兜底掩盖；改动贴着周边代码，不做顺手重构；交付时说清改了什么、怎么验证的、哪条路还没验。提示词以 pinned `gpt-6.2-sol` 的 `instructions_template` 为唯一蓝本，`gpt-6.2-astra` 使用完全相同的模板；旧 5.x prompt 只作 DSH 缺口补丁参考。工具面以 `standard` 为基线，插件行只差五处（见下节，其中四处改变运行行为）；另有一个本地节奏守卫，所以它的不同几乎全部来自提示词、本地插件和这条产品契约。
 
 **适合**：在真实仓库里做多文件改动、排查缺陷、补测试、做代码审查，以及需要连续跑很多步的长任务。
 
@@ -118,23 +122,21 @@ Codex 模式把一套工程纪律压进系统提示词，改变的是行为而�
 
 ## 预设内容
 
-25 条插件行以 dsh 自带的 `standard` 预设为基线，插件行只改六处；另外一处是 Timeline 行为契约（CUA 已交给官方组合包）：
+24 条插件行以 dsh 自带的 `standard` 预设为基线，插件行只改五处（CUA 已交给官方组合包）：
 
 - `persona`：Codex 风格的身份、工作方式与交付格式
 - `tool-todo`：保留 `allowParallelInProgress: true`，并启用原生提醒 `reminder: { enabled: true, intervalSteps: 8 }`；`standard` 只开并行，不开提醒
-- `commentary-nudge`：本地插件，无正文的合格批次在下一步触发一次短提醒；每段沉默最多短提醒一次。从轮次开始或最近一条可见正文起满 60 秒，下一次合格续步提醒模型如实交代状态，即使没有新发现；持续沉默时长提醒至少相隔 60 秒。至少一个非跳过的根调用成功即可；跳过 `exit_plan_mode`、`ask_user_question`、`compress`、`wait_agent`。间隔可用 `intervalMs` 调整，`enabled: false` 可关闭
-- `timeline-report-guard`：本地插件，只裁 Timeline 的 `timeline-report` side request；按模型上下文预算保留最近完整 turn，system 与 tool 对不拆；`enabled: false` 或删除该行即可恢复原生行为
-- `timeline-close-guard`：本地插件，在轮次结束前强制收尾 active 叶子；第一次 steer，第二次仍未收尾就自动关闭并留复核备注；`autoClose: false`/`enabled: false` 可降级
+- `codex-guard`：本地插件，节奏、检查点与收尾提醒合成一个；只在下一次请求的 system 消息里提醒，不 `deny`、不 `steer`、不写 Timeline、不产生用户消息；`enabled`、`reminderSteps`、`commentaryMs`、`turnStartReminder` 可调
 - 去掉 `tool-plugin-manager` 与 `tool-plugin-market`：编码 Agent 不该顺手改自己的运行时
 - Timeline 收尾：persona 要求交付物出现即关闭叶子，不建 `final-plan` 叶子
 
-前六条是插件行差异；其中最后一条（去掉两行）是能力裁剪，其余五条改变运行行为。Timeline 收尾是另外一处本地行为契约。
+前四条是插件行差异；其中最后一条（去掉两行）是能力裁剪，其余三条改变运行行为。Timeline 收尾是 persona 契约，不占插件行。
 
 播报要能被看见，还依赖 Web 端的一个设置：**设置 → 通用设置 → 收起后显示的回复** 保持默认的「全部回复」。选「仅最终回答」时，过程里的回复会随工具调用一起折进「已完成，用时 …」，提示词和插件都在正常工作，但界面上看不到。
 
-### commentary nudge 的已知限制
+### 守卫提醒的已知限制
 
-DSH 没有原生 commentary 通道，插件只能检查同一条 assistant message 里、第一个 tool-call 之前的 `text`。reasoning、工具 `description`、tool-call 后的文字和其他消息都不算当前批次的正文。它在 eligible root 调用成功后、下一次 `agent/pre-step` 才注入提醒，所以第一批可能已经在没有正文的情况下执行完，单个长工具执行期间也无法插入提醒。`enabled: false` 可完全关闭。真正的解法是 DSH core 提供 commentary phase。
+提醒只能挂在「下一次模型请求」上：模型正在推理、等待用户回答，或卡在一个阻塞工具里时，提醒插不进去，只能等这次请求结束。它也不会唤醒已经结束的轮次，所以真正卡住的会话不会被它救回来。DSH 若提供原生 commentary 通道或轮内提示注入，这个插件就可以整行删除。
 
 ## 目录结构
 
@@ -146,13 +148,12 @@ DSH 没有原生 commentary 通道，插件只能检查同一条 assistant messa
 ├─ LICENSE
 ├─ icon.svg
 ├─ locale/{de,en,es,fr,ja,pt,ru,zh}.json # 插件卡片的 meta.title / meta.description
-├─ plugins/commentary-nudge.js # 本地插件：下一步播报提醒；缺正文时在 pre-step 注入 notice，不拦截
-├─ plugins/timeline-close-guard.js # 本地插件：轮次结束强制收尾 active 叶子
+├─ plugins/codex-guard.js # 本地插件：节奏、检查点与收尾提醒；只改下一次请求的 system 消息
 ├─ plugins/timeline-report-guard.js # 本地插件：Timeline side request 预算；可关闭，不改原生 Timeline
 ├─ src/
 │  ├─ preset.template.yml   # 源码：预设骨架 + 两个 persona 占位符
 │  └─ persona/{prefix,suffix}.md
-├─ test/{artifact,commentary-nudge,timeline-close-guard,timeline-report-guard,upstream}.test.mjs # 零依赖测试：产物新鲜度、预设行、元数据契约、插件行为、同步映射
+├─ test/{artifact,codex-guard,host,timeline-report-guard,upstream}.test.mjs # 零依赖测试：产物新鲜度、预设行、元数据契约、插件行为、同步映射
 ├─ reference/codex/         # 上游提示词存档（不参与构建、不进包）
 ├─ reference/upstream.json  # 上次同步的上游提交与文件清单
 ├─ docs/adaptation.md       # 与上游的逐条映射

@@ -51,9 +51,8 @@ const EXPECTED_PLUGINS = [
   'delegation',
   'tool-ask-user',
   'tool-todo',
-  'commentary-nudge',
+  'codex-guard',
   'timeline-report-guard',
-  'timeline-close-guard',
   'tool-web',
   'tool-cordis',
   'present',
@@ -101,17 +100,16 @@ test('persona 要求交付物出现即关闭叶子并禁止 final-plan 叶子', 
   assert.match(source, /Never use `ask_user_question` to ask for permission/);
 });
 
-test('六处与 standard 的刻意差异仍在', () => {
+test('五处与 standard 的刻意差异仍在', () => {
   assert.match(artifact, /^ {14}allowParallelInProgress: true$/m);
   assert.match(artifact, /^ {14}reminder:$/m);
   assert.match(artifact, /^ {16}enabled: true$/m);
   assert.match(artifact, /^ {16}intervalSteps: 8$/m);
-  assert.match(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/commentary-nudge\.js'$/m);
+  assert.match(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/codex-guard\.js'$/m);
   assert.match(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/timeline-report-guard\.js'$/m);
   assert.match(artifact, /^ {14}budgetRatio: 0\.8$/m);
   assert.match(artifact, /^ {14}charsPerToken: 1\.5$/m);
-  assert.match(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/timeline-close-guard\.js'$/m);
-  assert.match(artifact, /^ {14}autoClose: true$/m);
+  assert.doesNotMatch(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/timeline-close-guard\.js'$/m);
   assert.doesNotMatch(artifact, /^ +name: ['"]?@deepseek-ai\/dsh-plugin-manager\/tools['"]? *$/m);
   assert.doesNotMatch(artifact, /^ +name: ['"]?@deepseek-ai\/dsh-plugin-market\/tools['"]? *$/m);
 });
@@ -119,7 +117,7 @@ test('六处与 standard 的刻意差异仍在', () => {
 test('本地插件随包发布且可加载', async () => {
   assert.ok(pkg.files.includes('plugins/*.js'));
   assert.ok('./plugins/*.js' in pkg.exports);
-  for (const plugin of ['commentary-nudge', 'timeline-close-guard', 'timeline-report-guard']) {
+  for (const plugin of ['codex-guard', 'timeline-report-guard']) {
     assert.ok(existsSync(path.join(root, `plugins/${plugin}.js`)), `缺少 plugins/${plugin}.js`);
     const mod = await import(`${pkg.name}/plugins/${plugin}.js`);
     assert.equal(typeof mod.apply, 'function', `${plugin} 没有导出 apply`);

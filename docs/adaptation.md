@@ -94,10 +94,10 @@
 | API 或报错不熟时查当前文档 | 凭记忆重建接口是编码任务最常见的错误 |
 | 计划步骤要指名文件或命令 | 上游靠示例传达，这里压成一句可判定的规则 |
 | 播报与工具调用写进同一条消息 | 单独发文本会结束回合，用户只看到半句话 |
-| 每轮首个工具调用前先说人话 | Codex 有 commentary 通道并要求工具调用前先发 preamble；DSH 没有该通道，`commentary-nudge` 又只在工具结果后注入。这里把上游规则落成同一 assistant message 的第一个可见 text 块：1–2 句说明理解与下一步，reasoning 不算；只约束开场，不恢复逐批播报。 |
+| 每轮首个工具调用前先说人话 | Codex 有 commentary 通道并要求工具调用前先发 preamble；DSH 没有该通道，`codex-guard` 也只在请求边界提醒。这里把上游规则落成同一 assistant message 的第一个可见 text 块：1–2 句说明理解与下一步，reasoning 不算；只约束开场，不恢复逐批播报。 |
 | 后台与委派的交付纪律 | DSH 结束当前轮后，后台任务结算或子代理回报仍可能唤醒空闲会话。收尾前收取并验证必要结果，通过可用工具取消本次发起且已无用的工作；取消未确认则明说。主动留待续报时交代未完成项、原因和续报预期，仍依赖待收结果时只交阶段进度。迟到通知只用于兑现续报或纠正重要结论，不重复交付、不自启新任务；不改变 DSH 通知配置。 |
 | 任务清单提醒 | 使用 `dsh-tool-todo` 原生 `reminder`：按 assistant message 数计数，达到 `intervalSteps` 后在下一次 `agent/pre-step` 注入未完成清单；预设启用 `enabled: true`、`intervalSteps: 8`。Timeline 开启且 `allowTodo: false` 时会 mask `todo_write`，此时改用 Timeline 任务树 |
-| `commentary-nudge` 在续步防沉默 | 用 `assistant/message` 和 `tools/result` 关联真实批次，只要一个非跳过的根调用成功，就能在同一 Agent 获准进入的下一步追加提醒。每段沉默最多一次短提醒；从轮次开始或最近可见正文起达到 60 秒，下一次合格续步提醒模型如实交代现状，即使没有新发现。后续长提醒也至少相隔 60 秒，可用 `intervalMs` 调整，`enabled: false` 可关闭。不唤醒结束的轮次，不设定时器，单次推理或阻塞工具执行中无法插入提醒 |
+| `codex-guard` 在续步防沉默 | 用 `session/event` 的 `assistant/message` 判断这一批有没有可见正文，连续两个无正文批次或满 60 秒时在下一次请求的 system 消息里提醒。每段沉默最多一次短提醒；从轮次开始或最近可见正文起达到 60 秒，下一次合格续步提醒模型如实交代现状，即使没有新发现。后续长提醒也至少相隔 60 秒，可用 `intervalMs` 调整，`enabled: false` 可关闭。不唤醒结束的轮次，不设定时器，单次推理或阻塞工具执行中无法插入提醒 |
 | 保留用户拥有的决定 | 一次 Jotai 评估里模型两次写「需用户拍板」却没问。影响开始时间、成本、风险、范围或策略例外的选择仍须在写计划前提问；可逆性不把用户的决定降级成假设，也不限制只能提问一次 |
 | 计划是决策文档，不是证据堆放 | 一次 Jotai 评估里，计划写了 10,337 字符仍在「先升 3.0.1 还是等 7 天」上替用户拍板；另一侧 Codex 用 2,700 字符先问后写。suffix §Writing plans 要求：仍有用户决定时，第一屏是该决定（选项、推荐、影响）；assumption 只放未能验证的事实；按改动面分组、证据压成一张表、结尾写边界与回滚；不设字数与固定小节名 |
 | 大范围读取/隐私目录审批 | 全盘搜索会跨出工作区、挂载盘和其他用户目录，既可能泄露隐私，也造成不必要的资源消耗；本预设用一条本地规则覆盖基线的“只读免批准”，要求先说明根目录、用途和边界并征得同意。 |
@@ -139,39 +139,28 @@
 - guard 只修“发给模型的 side request”，不修 `summary.ts` 在 `stream` 前 `record(resolved)` 的完整请求存储；要同时降低 Timeline 存储/重试成本，仍需上游在 `record` 前裁剪。
 - 退出条件：`dsh-timeline` 原生按模型 `contextWindow` 裁剪 `timeline-report` side request，或 changelog 明确修复 side-request 超限；随后删除本插件行与文件。
 
-## Timeline 收尾 guard
+## Codex 守卫（codex-guard）
 
-- 新增 `plugins/timeline-close-guard.js`，`cordis.patch.yml` 变为 25 条插件行。
-- 根因是 Timeline 只在显式 `timeline_tasks` 时改变叶子；本轮结束不会自动收尾。guard 监听 `agent/turn-stopping`，第一次发现 active 叶子时调用 `agent.steer` 强制再跑一步；下一步仍未收尾时，直接写回 `plugin:timeline/tree`，把 active 叶子标成 `done` 并追加 `[timeline-close-guard] auto-closed ...; verify.`。
-- 只处理 active 叶子，`pending`/`paused`/`blocked` 不动；`autoClose: false` 只强制提醒、不自动关闭，`enabled: false` 完全关闭。
-- `timeline_tree` 成功但树里没有任务时，guard 立即在 system prompt 里要求补叶子；`timeline_tasks` 成功后清除。空树不是正常中间态，不能让它静默显示 0.00%。
-- 首次 `timeline_tasks` 必须建立计划：树为空时，批次里不能出现 done 叶子；多叶子树也不能从 0% 一次跳到 100%。`tools/pre-execute` 对这两类批次返回真实协议错误；已建计划的单叶子树允许一次完成。其余任务语义与原生一致。
-- persona 同步改为：等待外部动作（重启、用户确认）用 `paused`/`blocked`，不再用 active 跨轮挂起。
-- 退出条件：`dsh-timeline` 或 `dsh-agent` 原生在 turn stop 关闭/阻塞 active 叶子，原生校验首次批次/节奏，并提供 checkpoint 或 partial progress；随后删除本插件行与文件，persona 的收尾规则降为普通使用习惯或删除。
+- 合并背景：原 `commentary-nudge` 与 `timeline-close-guard` 各自用 `agent/steer`、自动写回和 `tools/pre-execute` 报错来催节奏，都会在界面上留下用户可见的消息或错误卡片。用户要求「不产生虚假错误、不产生噪声」，两个插件合并为 `plugins/codex-guard.js`，`cordis.patch.yml` 变为 24 条插件行。
+- 三个职责共享每会话一份状态：节奏（连续两个无正文批次或满 60 秒提醒交代现状）、检查点（每 `reminderSteps` 次非 Timeline 工具点名未完成叶子）、收尾（轮次结束记住未完成叶子，下一轮首次请求再提醒一次）。
+- 检查点按「存在未完成叶子」触发，`pending`/`active`/`paused`/`blocked` 都算。旧版只看 `active`，全 `pending` 的树会一直不被检查，进度停在 0.00%。
+- 投递方式：patch `ctx.llm.prepareCall`，包装 `prepared.stream(options)`，按 `options.sessionId` 取会话状态，把提醒作为 text 块追加到该请求的 system 消息。不持久化、不进聊天记录、不是工具失败、不产生 `user` 角色消息。
+- 不能用 `systemPrompt.context`：它的 `AssembleContext` 只有 `session/scope/signal`（没有 `agent`），且 `refreshContext` 只刷新已准入的运行时事实，轮内新增的 context 不会补进系统提示（实测第 3 次请求的系统提示仍是空的 identity）。
+- 两个实测陷阱：patch 到原型时不能 `prepareCall.bind(instance)`，否则第二个 Context 的请求会走第一个实例的 `prepareCall`（PTC 用例 `results` 变空），要用 `original.call(this, ...)`；`tools/result` 的 `content` 只有 `text` 块，判断「这一批有没有工具调用」只能读 `session/event` 的 `assistant/message`。
+- 已移除：`agent/steer` 强制再跑一步、自动关闭叶子并写 `[timeline-close-guard]` 备注、`tools/pre-execute` 的首次批次与 0→100 校验。后者返回真实协议错误，用户会看到错误卡片，与本插件「只提醒、不报错」的定位冲突；进度语义仍靠 persona 与 `timeline_tasks` 本身。
+- 退出条件：DSH 原生提供 commentary 通道或轮内提示注入，或 Timeline 原生做 checkpoint 与收尾；随后删除本插件行与文件，persona 的收尾规则降为普通使用习惯或删除。
 
 ## 本地修复的退出条件
 
 | 本地修复 | 现在为什么存在 | 官方修复信号 | 移除动作 |
 | --- | --- | --- | --- |
-| `commentary-nudge` | DSH 没有 Codex commentary 通道，工具前 preamble 只能靠 persona + 工具后提醒 | DSH 原生提供 commentary 通道或 pre-tool prompt 注入 | 删除插件行与 `plugins/commentary-nudge.js`；persona 的开场规则保留 |
+| `codex-guard` | DSH 没有 commentary 通道，Timeline 只在显式 `timeline_tasks` 改叶子，turn stop 可留未完成叶子 | DSH 原生提供 commentary 通道或轮内提示注入；Timeline 原生做 checkpoint/收尾 | 删除插件行与 `plugins/codex-guard.js`；persona 的收尾规则改为普通习惯 |
 | `computer-use`（0.3.0-rc.1 已退休） | 当时官方 CUA bundle 没有平台门控和可用的本地开关，本组件按平台挂 provider | 官方 `dsh-cua-bundle` 提供 `dsh.bundle.platforms` 门控、插件页开关与权限页 | 已删除组件、`computer-use` 行和两个 optional CUA peer deps；改用官方组合包，需要全局 `cua` 时在 profile patch 覆盖 `agentPreset` |
 | `timeline-report-guard` | `dsh-timeline` 的 `timeline-report` side request 绕过压缩，长会话 413 | `dsh-timeline` 按模型 `contextWindow` 裁剪 side request，或 changelog 修复 | 删除插件行与文件；不改 `dsh-timeline` |
-| `timeline-close-guard` | Timeline 只在显式 `timeline_tasks` 改叶子；turn stop 可留 active 0%，首次批次可空树或 0→100 | Timeline/agent 原生在 turn stop 关闭或阻塞 active 叶子，校验首次批次/节奏，并提供 checkpoint/partial progress | 删除插件行与文件；persona 的 close/partial 规则改为普通使用习惯或删除 |
 | `tool-todo` reminder | 产品选择：保留 todo 原生提醒，Timeline 下 mask `todo_write` | 不是上游缺陷，无官方修复信号 | 用户要求回 standard 时改回 `enabled: false` |
 | 去掉 `tool-plugin-manager` / `tool-plugin-market` | 产品选择：预设不暴露插件管理与市场 | 不是上游缺陷，无官方修复信号 | 用户要求恢复时加回两行 |
 | `test/host.test.mjs` 的 session 夹具 | alpha.4 拆分 `dsh-session-store` / `dsh-session-data-persisted` | 上游再改 session 包导出时按新 API 更新 | 不删除；跟随上游迁移 |
 | `dsh-plugin-compat` 的 Timeline 补丁 | 外部 profile 兼容层，不在本仓库 | `dsh-web` 直接给 Timeline 正确的 `purpose`，旧插件不再需要改写 | 在 profile 侧删除/停用 compat；本仓库只保留 guard |
-
-## Timeline 步级 checkpoint
-
-- `timeline-close-guard` 增加 `tools/post-execute` 计数和 `systemPrompt.context` 提醒，默认 `reminderSteps: 2`。
-- 每个成功的非 Timeline 工具调用后计数；连续 `reminderSteps` 次没有成功的 `timeline_tasks` 时，在下一次请求的 system prompt 里加入一条不可见提醒，要求先更新 active 叶子；提醒不进入聊天记录，不是工具失败，不拒绝、不重试。
-- `timeline_tree` 建出空树时立即提醒一次补叶子，不等待 `reminderSteps`；`timeline_tasks` 成功清零计数并清除空树标记；失败、嵌套工具不计数。turn-stop 的自动收尾仍然生效。
-- 首次 `timeline_tasks` 只建 `pending`/`active` 叶子；多叶子树至少先完成一个叶子再收尾，单叶子可一次完成。违反时 `tools/pre-execute` 返回真实协议错误，不伪造用户消息。
-- 多单元叶子用 partial `done`（如 `[1,3]`）逐步推进，进度按 `done[0]/done[1]` 变化，不必等整个叶子完成；改 `done` 必须带 note，status 会自动变成 `active`。单一长交付物拆成更小的叶子。
-- Timeline 自带提醒默认 24 个 iteration 才触发；这个 checkpoint 不依赖它，也不改 `dsh-timeline` 本体。
-- 它不会替模型猜“子任务完成”；partial `done` 由模型按可验证单元显式写入，自动猜完成会制造假进度，因此不做。
-- `autoClose: false` 只关自动收尾，checkpoint 仍生效；`enabled: false` 两者都关。
 
 ## CUA 契约（0.3.0-rc.1 起交给官方组合包）
 
@@ -190,30 +179,14 @@
 - 等待外部动作（重启、用户确认）的叶子标 `paused` 或 `blocked` 并在 note 写条件；不要用 `active` 跨轮挂起。
 - Timeline 的 0.00% 与蓝色段是两套度量：前者按叶子完成度，后者按 active/pending/blocked 的加权段；不要为了数字好看改 UI。叶子有多个可验证单元时，用 partial `done` 让完成度真实前进。
 
-## Timeline 报告 guard
-
-- 只处理 `purpose === 'timeline-report'` 的 side request；普通对话请求原样通过。
-- 预算来自 `prepared.model.contextWindow`，不是固定 2.5M 字符；`charsPerToken` 默认 1.5，中文/代码会话保持 1.5–2，英文为主可调到 3–4。
-- 保留全部 system 消息；按 user 边界切 turn，从最新 turn 往前装；tool call/result 不拆。装不下时插入 notice，不抛异常。
-- `enabled: false` 是恢复开关；官方修复后关闭或删除该行即可，Timeline 工具和 UI 保持原生。
-- 它不改变 `dsh-timeline` 的 `record` 时序；完整请求存储仍需上游修复。
-
-## Timeline 收尾 guard
-
-- 监听 `agent/turn-stopping`；这是串行钩子，`agent.steer` 会让本轮再跑一步，不能静默结束。
-- 第一次只提醒，第二次仍发现 active 叶子才自动关闭；关闭记录带 `[timeline-close-guard]` 备注，便于复核。
-- 自动关闭只处理叶子（没有子任务的 task）；有子任务的 active 组不直接关闭，由子叶子收尾。
-- `autoClose: false` 保留强制提醒但不动树；`enabled: false` 完全恢复原生行为。
-
 ## 偏差账本
 
 | 偏差 | 为什么 | 上游变化时怎么处理 |
 | --- | --- | --- |
 | `persona` 换成 Codex 文本 | 产品核心 | 只跟固定蓝本 `gpt-6.2-sol`；`upstream:check` 内容一致即可 |
 | `tool-todo` 开原生 reminder | 长任务需要可见进度 | 跟 `standard` 的 reminder 字段；字段改名时同步 |
-| 本地 `commentary-nudge` | DSH 没有原生 commentary 通道 | 只依赖 `agent/pre-step` 与 `exec.parent`；API 变更时先修兼容层 |
+| 本地 `codex-guard` | DSH 没有 commentary 通道，Timeline 不会自己催检查点和收尾 | 只依赖 `session/event`、`tools/post-execute`、`agent/turn-stopping` 与 `llm.prepareCall`；API 变更时先修 guard |
 | 本地 `timeline-report-guard` | Timeline side request 绕过压缩，长会话会 413 | 只依赖 `llm.prepareCall` 与 `purpose`；DSH 改 API 时先修 guard，官方修复后关闭 |
-| 本地 `timeline-close-guard` | 轮次结束不会自动收尾 active 叶子，导致 0% active | 只依赖 `agent/turn-stopping`、`agent.steer`、`ctx.timeline`；API 变更时先修 guard |
 | 去掉 `tool-plugin-manager` / `tool-plugin-market` | 编码 Agent 不改自己的运行时 | `standard` 仍保留时继续去掉；新增同类工具时单独评估 |
 | CUA 交给官方组合包 | 官方 `dsh-cua-bundle` 已带平台门控、开关与权限页；自建组件反而要停用官方行并依赖 loader 私有字段 | 用官方组合包；要全局 `cua` 时在 profile patch 覆盖 `cua-macos` 的 `agentPreset: false`，不改原生 |
 | Timeline 收尾契约 | 防止叶子常驻、进度停在 0% | 跟 `timeline_tasks` 的叶子语义；UI 算法不跟 |
