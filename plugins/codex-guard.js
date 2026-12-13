@@ -14,11 +14,13 @@
  * for that session only. Nothing is persisted, no message is sent, no tool is
  * denied, and no `user`-role message is ever created.
  *
- * @remove-when `dsh-timeline` ships native pacing (checkpoint reminder and
- * per-turn commentary) for preset authors, or `dsh-agent` ships a native
- * turn-pacing hook. Upstream signal: a release/changelog entry for pacing, or
- * source that no longer requires a preset-side reminder. Remove this plugin
- * row and file.
+ * @remove-when `dsh-timeline` ships native pacing that a preset can tune to a
+ * few steps (checkpoint reminder and per-turn commentary), or `dsh-agent`
+ * ships a native turn-pacing hook. Upstream signal: a release/changelog entry
+ * for pacing, or source that no longer requires a preset-side reminder. The
+ * native maintenance reminder alone does not qualify: it fires every
+ * `reminderIterations` (default 24) steps, which is why the checkpoint duty
+ * here runs earlier on purpose. Remove this plugin row and file.
  */
 
 export const name = 'codex-guard';
