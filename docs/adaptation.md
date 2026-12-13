@@ -134,6 +134,7 @@
 - 新增 `plugins/timeline-report-guard.js`，`cordis.patch.yml` 变为 24 条插件行。
 - Timeline 的 leaf report 会把主请求的完整 `messages` 复制进 `timeline-report` side request；side request 按设计绕过压缩，长会话会超过模型上下文。这个修复放在本预设的 `plugins/timeline-report-guard.js`，不改 `dsh-timeline` 本体，也不替换 Timeline 工具。
 - guard 按 `prepared.context.contextWindow`（路由上下文，`PreparedLlmCall` 没有 `model` 字段）、`budgetRatio`、`reserveTokens`、`charsPerToken`、`maxChars` 计算字符预算；保留 system 消息，从最新完整 turn 往前装，tool call 与 tool result 留在同一 turn。被省略的早期消息以 notice 告知模型。
+- 路由不上报 `contextWindow` 时回落到 1M（`DEFAULTS.contextWindow`，可用同名配置项覆盖）。内置 DeepSeek 模型都会上报窗口，正常路径由 host 用例 `checkReportRoute` 覆盖；自定义 report 模型若既不上报窗口、又小于 1M，需要手动调低 `contextWindow`。
 - `config.enabled: false` 或删除 `timeline-report-guard` 行即可恢复原生行为；官方修复后直接关闭/删除这一行，不需要改 `dsh-timeline`。
 - `dsh-plugin-compat` 的 Timeline 补丁已删除（compat `0.2.3-alpha.3`）；guard 使用同一个 `Symbol.for('dsh-plugin-compat.timeline-patched')`，旧 compat 同时存在时不会重复 patch。
 - guard 只修“发给模型的 side request”，不修 `summary.ts` 在 `stream` 前 `record(resolved)` 的完整请求存储；要同时降低 Timeline 存储/重试成本，仍需上游在 `record` 前裁剪。
@@ -143,7 +144,7 @@
 
 - 合并背景：原 `commentary-nudge` 与 `timeline-close-guard` 各自用 `agent/steer`、自动写回和 `tools/pre-execute` 报错来催节奏，都会在界面上留下用户可见的消息或错误卡片。用户要求「不产生虚假错误、不产生噪声」，两个插件合并为 `plugins/codex-guard.js`，`cordis.patch.yml` 变为 24 条插件行。
 - 三个职责共享每会话一份状态：节奏（连续两个无正文批次或满 60 秒提醒交代现状）、检查点（每 `reminderSteps` 次非 Timeline 工具点名未完成叶子）、收尾（轮次结束记住未完成叶子，下一轮首次请求再提醒一次）。
-- 原生 `timeline:maintenance` 每 `reminderIterations`（默认 24）次迭代才提醒一次，间隔太长；检查点按 2 次非 Timeline 工具提前提醒是有意提前量，不是重复实现，待上游支持更短间隔或可配置后再评估移除。
+- 原生 `timeline:maintenance` 每 `reminderIterations` 次迭代才提醒一次，默认 24；该值是 `dsh-timeline` 的配置项（`Schema.number().min(1)`，可设 1 到上限），不是上游缺能力。检查点按 2 次非 Timeline 工具提前提醒是有意提前量，不是重复实现。真正的限制是预设层无法配置它：本预设不含 `timeline` 行，`timeline` 服务由宿主提供，只能改 profile 层；若将来预设层能覆盖该配置，再评估移除检查点。
 - 检查点按「存在未完成叶子」触发，`pending`/`active`/`paused`/`blocked` 都算。旧版只看 `active`，全 `pending` 的树会一直不被检查，进度停在 0.00%。
 - 投递方式：patch `ctx.llm.prepareCall`，包装 `prepared.stream(options)`，按 `options.sessionId` 取会话状态，把提醒作为 text 块追加到该请求的 system 消息。不持久化、不进聊天记录、不是工具失败、不产生 `user` 角色消息。
 - 不能用 `systemPrompt.context`：它的 `AssembleContext` 只有 `session/scope/signal`（没有 `agent`），且 `refreshContext` 只刷新已准入的运行时事实，轮内新增的 context 不会补进系统提示（实测第 3 次请求的系统提示仍是空的 identity）。

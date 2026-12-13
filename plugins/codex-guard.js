@@ -126,9 +126,17 @@ export function apply(ctx, config = {}) {
 
   const stateOf = (session, turn = 0) => {
     if (!session) return undefined;
-    let state = STATES.get(session);
-    if (!state) {
-      state = {
+    const state = STATES.get(session);
+    if (state) {
+      // Refresh the FIFO position on every hit: a live session evicted by a
+      // burst of short-lived ones would otherwise lose its reminders for good.
+      if (typeof session.id === 'string') {
+        REGISTRY.delete(session.id);
+        REGISTRY.set(session.id, state);
+      }
+      return state;
+    }
+    const fresh = {
         ctx,
         session,
         settings,
@@ -145,16 +153,15 @@ export function apply(ctx, config = {}) {
         empty: false,
         leftover: undefined,
       };
-      STATES.set(session, state);
-      if (typeof session.id === 'string') {
-        REGISTRY.delete(session.id);
-        REGISTRY.set(session.id, state);
-        // Bounded FIFO: sessions never announce disposal, so keep the map from
-        // growing with every session this host has ever served.
-        if (REGISTRY.size > REGISTRY_LIMIT) REGISTRY.delete(REGISTRY.keys().next().value);
-      }
+    STATES.set(session, fresh);
+    if (typeof session.id === 'string') {
+      REGISTRY.delete(session.id);
+      REGISTRY.set(session.id, fresh);
+      // Bounded FIFO: sessions never announce disposal, so keep the map from
+      // growing with every session this host has ever served.
+      if (REGISTRY.size > REGISTRY_LIMIT) REGISTRY.delete(REGISTRY.keys().next().value);
     }
-    return state;
+    return fresh;
   };
 
   /** Read and clear everything this request should carry. */
