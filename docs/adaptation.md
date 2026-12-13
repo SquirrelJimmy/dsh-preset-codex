@@ -133,7 +133,7 @@
 
 - 新增 `plugins/timeline-report-guard.js`，`cordis.patch.yml` 变为 24 条插件行。
 - Timeline 的 leaf report 会把主请求的完整 `messages` 复制进 `timeline-report` side request；side request 按设计绕过压缩，长会话会超过模型上下文。这个修复放在本预设的 `plugins/timeline-report-guard.js`，不改 `dsh-timeline` 本体，也不替换 Timeline 工具。
-- guard 按 `prepared.model.contextWindow`、`budgetRatio`、`reserveTokens`、`charsPerToken`、`maxChars` 计算字符预算；保留 system 消息，从最新完整 turn 往前装，tool call 与 tool result 留在同一 turn。被省略的早期消息以 notice 告知模型。
+- guard 按 `prepared.context.contextWindow`（路由上下文，`PreparedLlmCall` 没有 `model` 字段）、`budgetRatio`、`reserveTokens`、`charsPerToken`、`maxChars` 计算字符预算；保留 system 消息，从最新完整 turn 往前装，tool call 与 tool result 留在同一 turn。被省略的早期消息以 notice 告知模型。
 - `config.enabled: false` 或删除 `timeline-report-guard` 行即可恢复原生行为；官方修复后直接关闭/删除这一行，不需要改 `dsh-timeline`。
 - `dsh-plugin-compat` 的 Timeline 补丁已删除（compat `0.2.3-alpha.3`）；guard 使用同一个 `Symbol.for('dsh-plugin-compat.timeline-patched')`，旧 compat 同时存在时不会重复 patch。
 - guard 只修“发给模型的 side request”，不修 `summary.ts` 在 `stream` 前 `record(resolved)` 的完整请求存储；要同时降低 Timeline 存储/重试成本，仍需上游在 `record` 前裁剪。
