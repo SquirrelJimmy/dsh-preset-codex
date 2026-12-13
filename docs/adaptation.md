@@ -143,6 +143,7 @@
 
 - 合并背景：原 `commentary-nudge` 与 `timeline-close-guard` 各自用 `agent/steer`、自动写回和 `tools/pre-execute` 报错来催节奏，都会在界面上留下用户可见的消息或错误卡片。用户要求「不产生虚假错误、不产生噪声」，两个插件合并为 `plugins/codex-guard.js`，`cordis.patch.yml` 变为 24 条插件行。
 - 三个职责共享每会话一份状态：节奏（连续两个无正文批次或满 60 秒提醒交代现状）、检查点（每 `reminderSteps` 次非 Timeline 工具点名未完成叶子）、收尾（轮次结束记住未完成叶子，下一轮首次请求再提醒一次）。
+- 原生 `timeline:maintenance` 每 `reminderIterations`（默认 24）次迭代才提醒一次，间隔太长；检查点按 2 次非 Timeline 工具提前提醒是有意提前量，不是重复实现，待上游支持更短间隔或可配置后再评估移除。
 - 检查点按「存在未完成叶子」触发，`pending`/`active`/`paused`/`blocked` 都算。旧版只看 `active`，全 `pending` 的树会一直不被检查，进度停在 0.00%。
 - 投递方式：patch `ctx.llm.prepareCall`，包装 `prepared.stream(options)`，按 `options.sessionId` 取会话状态，把提醒作为 text 块追加到该请求的 system 消息。不持久化、不进聊天记录、不是工具失败、不产生 `user` 角色消息。
 - 不能用 `systemPrompt.context`：它的 `AssembleContext` 只有 `session/scope/signal`（没有 `agent`），且 `refreshContext` 只刷新已准入的运行时事实，轮内新增的 context 不会补进系统提示（实测第 3 次请求的系统提示仍是空的 identity）。
