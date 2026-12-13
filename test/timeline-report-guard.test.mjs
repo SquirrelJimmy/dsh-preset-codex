@@ -121,7 +121,7 @@ test('charsPerToken can be lowered for CJK-heavy sessions', () => {
 test('apply only wraps timeline-report streams and can be disabled', async () => {
   const makeLlm = () => ({
     prepareCall: async () => ({
-      model: { contextWindow: 600, defaultMaxTokens: 100 },
+      context: { contextWindow: 600 },
       stream: (options) => options,
     }),
   });
@@ -153,4 +153,45 @@ test('apply only wraps timeline-report streams and can be disabled', async () =>
   const untouched = await disabled.prepareCall({}, undefined, () => ({}));
   const request = { purpose: 'timeline-report', messages: [text('user', 'hello')] };
   assert.equal(untouched.stream(request), request);
+});
+
+test('budget follows prepared.context, the field a real PreparedLlmCall has', async () => {
+  const llm = {
+    prepareCall: async () => ({
+      // Both a stray model field and the settings fallback are large; only the
+      // prepared route context (600) can make this request overflow.
+      model: { contextWindow: 1_000_000 },
+      context: { contextWindow: 600 },
+      stream: (options) => options,
+    }),
+  };
+  apply({ get: () => llm }, { ...settings, contextWindow: 1_000_000 });
+  const prepared = await llm.prepareCall({}, undefined, () => ({}));
+  const timeline = prepared.stream({
+    purpose: 'timeline-report',
+    messages: [
+      text('system', 'sys'),
+      text('user', 'old user'),
+      text('assistant', 'old assistant'),
+      text('user', 'new user'),
+      text('assistant', 'new assistant'),
+    ],
+  });
+  assert.ok(timeline.messages.length < 5, '600-token window must truncate, not fall back to 1M');
+});
+
+test('两个 Context 各自走自己的 prepareCall', async () => {
+  const proto = {};
+  const make = (tag) => Object.assign(Object.create(proto), {
+    tag,
+    prepareCall: async function () {
+      return { tag: this.tag, context: { contextWindow: 600 }, stream: (options) => options };
+    },
+  });
+  const first = make('first');
+  const second = make('second');
+  apply({ get: () => first }, settings);
+  apply({ get: () => second }, settings);
+  const prepared = await second.prepareCall({}, undefined, () => ({}));
+  assert.equal(prepared.tag, 'second', 'second Context must not run the first instance');
 });

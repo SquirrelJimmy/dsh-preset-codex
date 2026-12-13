@@ -29,6 +29,7 @@ const PATCHED = Symbol.for('dsh-plugin-compat.codex-guard-patched');
 
 /** session id -> state, shared by every guard instance so one patch serves all. */
 const REGISTRY = new Map();
+const REGISTRY_LIMIT = 256;
 /** session -> state, so a disposed session is collectable. */
 const STATES = new WeakMap();
 const PATCHED_OBJECTS = new WeakSet();
@@ -143,7 +144,13 @@ export function apply(ctx, config = {}) {
         leftover: undefined,
       };
       STATES.set(session, state);
-      if (typeof session.id === 'string') REGISTRY.set(session.id, state);
+      if (typeof session.id === 'string') {
+        REGISTRY.delete(session.id);
+        REGISTRY.set(session.id, state);
+        // Bounded FIFO: sessions never announce disposal, so keep the map from
+        // growing with every session this host has ever served.
+        if (REGISTRY.size > REGISTRY_LIMIT) REGISTRY.delete(REGISTRY.keys().next().value);
+      }
     }
     return state;
   };
@@ -215,12 +222,15 @@ export function apply(ctx, config = {}) {
       state.stale = 0;
       state.empty = false;
     }
-    state.stale += calls.filter((part) => !SKIP_TOOLS.has(part.name) && !String(part.name).startsWith('timeline_')).length;
     state.silent += 1;
     const elapsed = at - state.lastVisibleAt;
-    if (elapsed >= state.threshold) {
+    // One long reminder per `commentaryMs` of silence: without the spacing
+    // check every consecutive silent batch would repeat it.
+    const spaced = at - state.lastCheckpointAt >= state.threshold;
+    if (elapsed >= state.threshold && spaced) {
       state.commentary = commentaryText(elapsed);
       state.lastCheckpointAt = at;
+      state.shortNotified = true;
     } else if (state.silent >= 2 && !state.shortNotified) {
       state.commentary = COMMENTARY_SHORT;
       state.shortNotified = true;
@@ -244,7 +254,7 @@ export function apply(ctx, config = {}) {
       state.empty = false;
       return decision;
     }
-    if (exec.name?.startsWith('timeline_') || result?.isError) return decision;
+    if (exec.name?.startsWith('timeline_') || SKIP_TOOLS.has(exec.name) || result?.isError) return decision;
     if (treeWithWork(ctx, agent.session) === undefined) {
       state.stale = 0;
       return decision;
@@ -280,6 +290,9 @@ export function apply(ctx, config = {}) {
       Object.assign(wrapped, prepared);
       return Object.assign(wrapped, {
         stream: (options) => {
+          // Timeline's own report request carries the session id too; only the
+          // main request may consume a pending reminder.
+          if (options?.purpose !== undefined) return stream(options);
           const state = typeof options?.sessionId === 'string' ? REGISTRY.get(options.sessionId) : undefined;
           const text = state ? takePending(state) : '';
           return text ? stream(withReminder(options, text)) : stream(options);

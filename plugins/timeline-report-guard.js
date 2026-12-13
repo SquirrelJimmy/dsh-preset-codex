@@ -36,19 +36,24 @@ export function apply(ctx, config = {}) {
     const original = llm[Symbol.for('cordis.original')] ?? llm;
     if (original[PATCHED] || PATCHED_OBJECTS.has(original)) return true;
 
-    const prepareCall = original.prepareCall.bind(original);
+    // Keep the raw function and forward `this`: binding it to this one instance
+    // would make every other Context run this instance's call path.
+    const prepareCall = original.prepareCall;
     const patched = async function (callConfig, signal, configure) {
-      const prepared = await prepareCall(callConfig, signal, configure);
+      const prepared = await prepareCall.call(this, callConfig, signal, configure);
       if (!prepared || typeof prepared.stream !== 'function') return prepared;
       const stream = prepared.stream.bind(prepared);
-      return {
-        ...prepared,
+      const wrapped = Object.create(Object.getPrototypeOf(prepared));
+      Object.assign(wrapped, prepared);
+      return Object.assign(wrapped, {
         stream: (options) => (
           options && options.purpose === 'timeline-report' && Array.isArray(options.messages)
-            ? stream(truncateTimelineRequest(options, { model: prepared.model, settings }))
+            // `PreparedLlmCall.context` is the route's LlmModelContext; the
+            // prepared call itself has no `model` field.
+            ? stream(truncateTimelineRequest(options, { model: prepared.context, settings }))
             : stream(options)
         ),
-      };
+      });
     };
 
     let installed = false;

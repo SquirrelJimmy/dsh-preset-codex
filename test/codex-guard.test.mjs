@@ -59,11 +59,12 @@ function setup({ trees = [], activeTreeId = 'tree-1', config = {} } = {}) {
   const stop = (turn) => {
     for (const handler of handlers.get('agent/turn-stopping') ?? []) handler({ agent, turn });
   };
-  const prompt = async () => {
+  const promptWith = async (extra = {}) => {
     captured.length = 0;
     const prepared = await llm.prepareCall({}, undefined, undefined);
     for await (const _ of prepared.stream({
       sessionId: agent.session.id,
+      ...extra,
       messages: [{ role: 'system', content: [{ type: 'text', text: 'base' }] }],
     })) {
       // drain
@@ -75,9 +76,10 @@ function setup({ trees = [], activeTreeId = 'tree-1', config = {} } = {}) {
       .map((part) => part.text)
       .join('\n\n');
   };
+  const prompt = () => promptWith();
   return {
     view, handlers, captured, steers, agent,
-    session, result, post, stop, prompt,
+    session, result, post, stop, prompt, promptWith,
     tick: (ms) => { clock += ms; },
     start: (turn) => session({ type: 'turn/start', time: clock, data: { turn } }),
     assistant: (turn, step, content) => session({
@@ -169,4 +171,40 @@ test('只注册四个提示钩子，没有消息通道，系统提示只多一�
   assert.equal(request.messages[0].content.length, 2, '只在系统提示后追加一段');
   assert.equal(request.messages[0].content[0].text, 'base');
   assert.equal(fixture.steers.length, 0);
+});
+
+test('报告等旁路请求不消费待发提醒', async () => {
+  const fixture = setup({ trees: [{ id: 'tree-1', title: 'T', description: '', tasks: [task('a', 'pending')], createdAt: 0 }] });
+  await fixture.post(fixture.tool('bash', 'c1'));
+  await fixture.post(fixture.tool('bash', 'c2'));
+  assert.equal(await fixture.promptWith({ purpose: 'timeline-report' }), '', '旁路请求不该拿到提醒');
+  assert.match(await fixture.prompt(), /Timeline checkpoint/, '主请求仍应拿到');
+});
+
+test('同一个工具只计一次，reminderSteps: 2 需要两个工具', async () => {
+  const fixture = setup({ trees: [{ id: 'tree-1', title: 'T', description: '', tasks: [task('a', 'pending')], createdAt: 0 }] });
+  fixture.start(1);
+  fixture.assistant(1, 1, [call('c1')]);
+  await fixture.post(fixture.tool('bash', 'c1'));
+  assert.equal(await fixture.prompt(), '', '批次和工具结果不能各算一次');
+  fixture.assistant(1, 2, [call('c2')]);
+  await fixture.post(fixture.tool('bash', 'c2'));
+  assert.match(await fixture.prompt(), /Timeline checkpoint/);
+});
+
+test('长提醒之间至少隔一个 commentaryMs', async () => {
+  const fixture = setup();
+  fixture.start(1);
+  fixture.assistant(1, 1, [call('c1')]);
+  fixture.assistant(1, 2, [call('c2')]);
+  await fixture.prompt();
+  fixture.tick(61_000);
+  fixture.assistant(1, 3, [call('c3')]);
+  assert.match(await fixture.prompt(), /This turn has gone 1m1s without a visible progress update/);
+  fixture.tick(5_000);
+  fixture.assistant(1, 4, [call('c4')]);
+  assert.equal(await fixture.prompt(), '', '60 秒内不再重复长提醒');
+  fixture.tick(61_000);
+  fixture.assistant(1, 5, [call('c5')]);
+  assert.match(await fixture.prompt(), /This turn has gone 2m7s without a visible progress update/);
 });
