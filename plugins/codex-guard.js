@@ -220,10 +220,8 @@ export function apply(ctx, config = {}) {
     }
     const calls = Array.isArray(content) ? content.filter((part) => part?.type === 'tool-call') : [];
     if (calls.length === 0) return;
-    if (calls.some((part) => part.name === 'timeline_tasks')) {
-      state.stale = 0;
-      state.empty = false;
-    }
+    // Tree state is cleared by `tools/post-execute` on success only: a failed
+    // `timeline_tasks` must keep the reminder alive.
     state.silent += 1;
     const elapsed = at - state.lastVisibleAt;
     // One long reminder per `commentaryMs` of silence: without the spacing

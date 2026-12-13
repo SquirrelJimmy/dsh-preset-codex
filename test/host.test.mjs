@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as codexGuard from '../plugins/codex-guard.js';
+import { apply as applyReportGuard } from '../plugins/timeline-report-guard.js';
 
 const cliPackage = '@deepseek-ai/dsh';
 const cliManifest = `${cliPackage}/package.json`;
@@ -230,6 +231,52 @@ async function exerciseTurn(host, presentation, testContext) {
   assert.deepEqual(turnEnds.map((event) => event.data.reason.kind), ['completed']);
 }
 
+async function checkReportRoute(host) {
+  const load = (name) => host.require(`@deepseek-ai/${name}`);
+  const { Context } = load('cordis');
+  const { LlmRuntime, LlmAdapter } = load('dsh-llm');
+  const ctx = new Context();
+  await ctx.plugin(LlmRuntime);
+  const seen = [];
+  class RouteAdapter extends LlmAdapter {
+    async resolveModel(provider, model) {
+      return { provider, id: model, name: model, context: { contextWindow: 600 } };
+    }
+
+    async *stream(options) {
+      seen.push(options);
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    }
+  }
+  ctx.llm.registerAdapter(['mock'], new RouteAdapter());
+  // The settings fallback is far larger than the route window, so only reading
+  // the prepared call's own `context` can trim this request.
+  applyReportGuard({ get: () => ctx.get('llm') }, {
+    enabled: true,
+    contextWindow: 1_000_000,
+    budgetRatio: 0.8,
+    reserveTokens: 0,
+    charsPerToken: 1,
+    maxChars: 100_000,
+  });
+  const prepared = await ctx.llm.prepareCall({ provider: 'mock', model: 'mock' });
+  assert.deepEqual(prepared.context, { contextWindow: 600 });
+  assert.equal('model' in prepared, false, 'PreparedLlmCall has no model field');
+  const bulk = (role, index) => ({ role, content: [{ type: 'text', text: `${role}-${index} `.repeat(40) }] });
+  const request = {
+    provider: 'mock',
+    model: 'mock',
+    purpose: 'timeline-report',
+    messages: [bulk('system', 0), bulk('user', 1), bulk('assistant', 2), bulk('user', 3), bulk('assistant', 4)],
+  };
+  for await (const _ of prepared.stream(request)) {
+    // drain
+  }
+  assert.equal(seen.length, 1);
+  assert.ok(seen[0].messages.length < 5, 'the 600-token route window must trim the report request');
+  assert.match(JSON.stringify(seen[0].messages[1]), /earlier message\(s\) omitted/);
+}
+
 test('installed DSH host', async (testContext) => {
   const manifest = resolveInstalledHost();
   if (!manifest) return testContext.skip(`Cannot resolve ${cliPackage}`);
@@ -244,4 +291,6 @@ test('installed DSH host', async (testContext) => {
     await testContext.test(`${presentation} tool turn preserves continuation notices`, { timeout: 10_000 },
       (turnContext) => exerciseTurn(host, presentation, turnContext));
   }
+  await testContext.test(`timeline-report side request is trimmed in DSH ${host.version}`, { timeout: 10_000 },
+    () => checkReportRoute(host));
 });

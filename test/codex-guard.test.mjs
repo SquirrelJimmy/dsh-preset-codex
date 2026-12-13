@@ -208,3 +208,13 @@ test('长提醒之间至少隔一个 commentaryMs', async () => {
   fixture.assistant(1, 5, [call('c5')]);
   assert.match(await fixture.prompt(), /This turn has gone 2m7s without a visible progress update/);
 });
+
+test('timeline_tasks 失败时保留提醒，成功后才清掉', async () => {
+  const fixture = setup({ trees: [{ id: 'tree-1', title: 'T', description: '', tasks: [], createdAt: 0 }] });
+  await fixture.post(fixture.tool('timeline_tree'), { tree: { id: 'tree-1', tasks: [] } });
+  assert.match(await fixture.prompt(), /Timeline tree is empty/);
+  await fixture.post(fixture.tool('timeline_tasks'), { isError: true });
+  assert.match(await fixture.prompt(), /Timeline tree is empty/, '失败的调用不能清状态');
+  await fixture.post(fixture.tool('timeline_tasks'), {});
+  assert.equal(await fixture.prompt(), '');
+});

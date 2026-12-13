@@ -50,7 +50,7 @@ export function apply(ctx, config = {}) {
           options && options.purpose === 'timeline-report' && Array.isArray(options.messages)
             // `PreparedLlmCall.context` is the route's LlmModelContext; the
             // prepared call itself has no `model` field.
-            ? stream(truncateTimelineRequest(options, { model: prepared.context, settings }))
+            ? stream(truncateTimelineRequest(options, { route: prepared.context, settings }))
             : stream(options)
         ),
       });
@@ -90,9 +90,9 @@ export function apply(ctx, config = {}) {
   }
 }
 
-export function truncateTimelineRequest(options, { model, settings = {} } = {}) {
+export function truncateTimelineRequest(options, { route, settings = {} } = {}) {
   const messages = Array.isArray(options?.messages) ? options.messages : [];
-  const limits = resolveTimelineBudget(model, settings);
+  const limits = resolveTimelineBudget(route, settings);
   if (totalChars(messages) <= limits.charBudget) return options;
 
   const system = messages.filter((message) => message?.role === 'system');
@@ -125,8 +125,8 @@ export function truncateTimelineRequest(options, { model, settings = {} } = {}) 
   return { ...options, messages: [...system, notice, ...kept] };
 }
 
-export function resolveTimelineBudget(model, settings = {}) {
-  const contextWindow = positive(model?.contextWindow, positive(settings.contextWindow, DEFAULTS.contextWindow));
+export function resolveTimelineBudget(route, settings = {}) {
+  const contextWindow = positive(route?.contextWindow, positive(settings.contextWindow, DEFAULTS.contextWindow));
   const ratio = clamp(number(settings.budgetRatio, DEFAULTS.budgetRatio), 0.1, 0.95);
   const reserveTokens = Math.max(0, number(settings.reserveTokens, DEFAULTS.reserveTokens));
   const charsPerToken = Math.max(1, number(settings.charsPerToken, DEFAULTS.charsPerToken));
