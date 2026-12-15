@@ -203,7 +203,7 @@ async function exerciseTurn(host, presentation, testContext) {
     return decision;
   });
   ctx.on('tools/result', (exec, result) => results.push({ exec, result }));
-  await ctx.plugin(codexGuard, { now: () => clock });
+  await ctx.plugin(codexGuard, { reminderSteps: 2, gateAfterSteps: 6, now: () => clock });
   ctx.tools.register(defineTool({
     name: 'host_probe',
     description: 'Exercise the installed tool invocation pipeline',
@@ -325,12 +325,12 @@ async function exerciseGate(host, presentation, mode, testContext) {
     ...(mode === 'todo'
       ? [response(ptc ? [runCode('seed', seedProgram)] : [toolCall('seed', 'todo_write', { todos: todosSeed })], 'tool-calls')]
       : []),
-    ...Array.from({ length: 6 }, (_, index) => response([workCall(`work-${index + 1}`)], 'tool-calls')),
+    ...Array.from({ length: 8 }, (_, index) => response([workCall(`work-${index + 1}`)], 'tool-calls')),
     response(ptc ? [runCode('progress', progressProgram)] : [progressCall], 'tool-calls'),
     response([workCall('after-progress')], 'tool-calls'),
     response([text('Gate fixture complete.')], 'stop'),
   ];
-  const gateIndex = mode === 'todo' ? 7 : 6;
+  const gateIndex = mode === 'todo' ? 9 : 8;
   const requests = [];
   class ScriptedAdapter extends LlmAdapter {
     async resolveModel(provider, model) {
@@ -431,7 +431,7 @@ async function exerciseGate(host, presentation, mode, testContext) {
       },
     }));
   }
-  await ctx.plugin(codexGuard, { now: () => Date.now() });
+  await ctx.plugin(codexGuard, { now: () => Date.now(), gateAfterSteps: 8 });
   const results = [];
   ctx.on('tools/result', (exec, result) => results.push({ exec, result }));
   ctx.tools.register(defineTool({
@@ -465,7 +465,7 @@ async function exerciseGate(host, presentation, mode, testContext) {
   agent.followup(createUserMessage({ content: [text('Run the gate fixture.')], source: { kind: 'user' } }));
   await agent.whenIdle();
 
-  const expectedRequests = mode === 'todo' ? 10 : 9;
+  const expectedRequests = mode === 'todo' ? 12 : 11;
   assert.equal(requests.length, expectedRequests, `Expected ${expectedRequests} model requests, got ${requests.length}`);
   const gateRequest = requests[gateIndex];
   assert.deepEqual(
@@ -505,11 +505,11 @@ async function exerciseGate(host, presentation, mode, testContext) {
   assert.ok(progressCalls.every(({ result }) => !result.isError));
   assert.equal(
     results.filter(({ exec, result }) => exec.name === 'host_probe' && !exec.parent && !result.isError).length,
-    ptc ? 0 : 7,
+    ptc ? 0 : 9,
   );
   assert.equal(
     results.filter(({ exec, result }) => exec.name === 'host_probe' && exec.parent != null && !result.isError).length,
-    ptc ? 7 : 0,
+    ptc ? 9 : 0,
   );
   const events = agent.session.snapshotEvents();
   assert.equal(
@@ -579,7 +579,7 @@ async function exerciseNoTimeline(host, testContext) {
     reminder: { enabled: false },
   });
   assert.equal(ctx.get('timeline'), undefined, 'the no-Timeline fixture must not provide Timeline');
-  await ctx.plugin(codexGuard);
+  await ctx.plugin(codexGuard, { reminderSteps: 2, gateAfterSteps: 6 });
   const results = [];
   ctx.on('tools/result', (exec, result) => results.push({ exec, result }));
   ctx.tools.register(defineTool({

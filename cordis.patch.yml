@@ -317,8 +317,8 @@
             name: 'dsh-preset-codex/plugins/codex-guard.js'
             config:
               enabled: true
-              reminderSteps: 2
-              gateAfterSteps: 6
+              reminderSteps: 3
+              gateAfterSteps: 16
               commentaryMs: 60000
           # @remove-when dsh-timeline budgets its timeline-report side request.
           - id: timeline-report-guard

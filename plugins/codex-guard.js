@@ -68,8 +68,8 @@ const PATCHED_OBJECTS = new WeakSet();
 
 const DEFAULTS = {
   enabled: true,
-  reminderSteps: 2,
-  gateAfterSteps: 6,
+  reminderSteps: 3,
+  gateAfterSteps: 16,
   commentaryMs: 60_000,
   turnStartReminder: true,
 };
@@ -359,7 +359,8 @@ export function apply(ctx, config = {}) {
       restriction: undefined,
       restrictedTool: undefined,
       gateAnnounced: false,
-      nestedProgress: undefined,
+      nestedProgress: new Set(),
+      nestedWork: new Set(),
     };
     STATES.set(session, fresh);
     if (typeof session.id === 'string') {
@@ -523,7 +524,8 @@ export function apply(ctx, config = {}) {
         state.silent = 0;
         state.shortNotified = false;
         state.commentary = undefined;
-        state.nestedProgress = undefined;
+        state.nestedProgress.clear();
+        state.nestedWork.clear();
         state.lastVisibleAt = now();
         state.lastCheckpointAt = now();
       }
@@ -573,7 +575,11 @@ export function apply(ctx, config = {}) {
       // A failed progress write keeps the checkpoint alive: the next main
       // request repeats the reminder and the gate notice so the model can
       // correct the progress call without re-fetching the tool list.
-      if (exec.name?.startsWith('timeline_') || exec.name === 'todo_write') {
+      if (!exec.parent && exec.token != null) {
+        state.nestedProgress.delete(exec.token);
+        state.nestedWork.delete(exec.token);
+      }
+      if (exec.name === 'timeline_tasks' || exec.name === 'timeline_tree' || exec.name === 'todo_write') {
         state.remindedAt = 0;
         state.gateAnnounced = false;
       }
@@ -586,7 +592,7 @@ export function apply(ctx, config = {}) {
       if (Array.isArray(todos)) state.todos = todos;
       if (!timelineOf(stateCtx) && changed) {
         resetProgress(state);
-        if (exec.parent?.token != null) state.nestedProgress = exec.parent.token;
+        if (exec.parent?.token != null) state.nestedProgress.add(exec.parent.token);
       }
       else if (!timelineOf(stateCtx) && Array.isArray(todos)) {
         state.remindedAt = 0;
@@ -611,36 +617,43 @@ export function apply(ctx, config = {}) {
       }
       resetProgress(state);
       state.empty = false;
-      if (exec.parent?.token != null) state.nestedProgress = exec.parent.token;
+      if (exec.parent?.token != null) state.nestedProgress.add(exec.parent.token);
       return decision;
     }
-    // A nested progress write inside a PTC run_code counts for the whole
-    // program: the outer run_code must not also count as a work tool.
-    if (state.nestedProgress !== undefined && !exec.parent && exec.token === state.nestedProgress) {
-      state.nestedProgress = undefined;
-      return decision;
+    // Nested progress writes and work tools inside a PTC run_code belong to
+    // that program: the outer run_code must not also count as another work
+    // tool, but nested work tools are counted individually like raw calls.
+    if (!exec.parent && exec.token != null) {
+      const nestedProgress = state.nestedProgress.delete(exec.token);
+      const nestedWork = state.nestedWork.delete(exec.token);
+      if (nestedProgress || nestedWork) return decision;
     }
-    if (exec.parent) return decision;
 
     if (exec.name?.startsWith('timeline_') || SKIP_TOOLS.has(exec.name)) return decision;
 
-    if (timelineOf(stateCtx)) {
-      if (state.empty || treeWithWork(stateCtx, agent.session) !== undefined) {
+    const countWork = () => {
+      if (timelineOf(stateCtx)) {
+        if (state.empty || treeWithWork(stateCtx, agent.session) !== undefined) {
+          state.stale += 1;
+          if (state.restriction) state.gateAnnounced = false;
+          enforceGate(stateCtx, agent, state);
+        } else {
+          resetProgress(state);
+        }
+        return;
+      }
+      if (unfinishedTodos(state.todos).length > 0) {
         state.stale += 1;
         if (state.restriction) state.gateAnnounced = false;
         enforceGate(stateCtx, agent, state);
       } else {
         resetProgress(state);
       }
-      return decision;
+    };
+    if (exec.parent) {
+      if (exec.parent.token != null) state.nestedWork.add(exec.parent.token);
     }
-    if (unfinishedTodos(state.todos).length > 0) {
-      state.stale += 1;
-      if (state.restriction) state.gateAnnounced = false;
-      enforceGate(stateCtx, agent, state);
-    } else {
-      resetProgress(state);
-    }
+    countWork();
     return decision;
   }, { global: true });
 

@@ -158,7 +158,7 @@ const call = (id, name = 'bash') => ({ type: 'tool-call', id, name });
 
 test('inject 只依赖 llm；Timeline 关闭时仍可启动、播报并降级到 todo 提醒', async () => {
   assert.deepEqual(inject, ['llm']);
-  const fixture = setup({ timeline: false });
+  const fixture = setup({ timeline: false, config: { reminderSteps: 2 } });
   fixture.start(1);
   fixture.assistant(1, 1, [call('c1')]);
   fixture.assistant(1, 2, [call('c2')]);
@@ -196,7 +196,7 @@ test('inject 只依赖 llm；Timeline 关闭时仍可启动、播报并降级到
 });
 
 test('全 pending 的树也会在第二个非 Timeline 工具后提醒，且只出现一次', async () => {
-  const fixture = setup({ trees: [makeTree([task('a', 'pending')])] });
+  const fixture = setup({ trees: [makeTree([task('a', 'pending')])], config: { reminderSteps: 2 } });
   await fixture.post(fixture.tool('bash', 'c1'));
   assert.equal(await fixture.prompt(), '', '第一步不该提醒');
   await fixture.post(fixture.tool('bash', 'c2'));
@@ -255,7 +255,10 @@ test('相同 todo 清单的写入不算进展；超期后限制只暴露 todo_wr
 });
 
 test('提醒点名未完成叶子并要求每次只关一条，投递提醒不会重置进度计数', async () => {
-  const fixture = setup({ trees: [makeTree([task('a'), task('b', 'pending')])] });
+  const fixture = setup({
+    trees: [makeTree([task('a'), task('b', 'pending')])],
+    config: { reminderSteps: 2 },
+  });
   await fixture.post(fixture.tool('bash', 'c1'));
   await fixture.post(fixture.tool('bash', 'c2'));
   const text = await fixture.prompt();
@@ -306,6 +309,20 @@ test('连续忽略提醒时超期后隐藏普通工具只留 timeline_tasks，�
   assert.equal(await fixture.prompt(), '');
 });
 
+test('默认配置保留 3 次提醒并在 16 次工作工具后才进入门禁', async () => {
+  const fixture = setup({
+    trees: [makeTree([task('a', 'active')])],
+  });
+  for (let index = 1; index <= 15; index += 1) {
+    await fixture.post(fixture.tool('bash', `d${index}`));
+    await fixture.prompt();
+  }
+  assert.equal(fixture.activeRestrictions().length, 0, '默认阈值提高后不能在 8 次时提前隐藏工具');
+  await fixture.post(fixture.tool('bash', 'd16'));
+  assert.equal(fixture.activeRestrictions().length, 1);
+  assert.match(await fixture.prompt(), /Progress gate active/);
+});
+
 test('提醒追加到最新的 system 消息，避免被后续 system 更新覆盖；仍可见的绕过工具会触发下一请求重复门禁', async () => {
   const fixture = setup({
     trees: [makeTree([task('a', 'active')])],
@@ -340,6 +357,7 @@ test('提醒追加到最新的 system 消息，避免被后续 system 更新覆�
 
   const fallback = setup({
     trees: [makeTree([task('a', 'pending')])],
+    config: { reminderSteps: 2 },
   });
   await fallback.post(fallback.tool('bash', 'f1'));
   await fallback.post(fallback.tool('bash', 'f2'));
@@ -405,7 +423,7 @@ test('receipt：进度相同但叶子变为 done 算进展；空树首批写入�
 });
 
 test('PTC 中嵌套的 timeline_tasks 也会更新进度并清掉提醒', async () => {
-  const fixture = setup({ trees: [makeTree([task('a', 'pending')])] });
+  const fixture = setup({ trees: [makeTree([task('a', 'pending')])], config: { reminderSteps: 2 } });
   await fixture.post(fixture.tool('bash', 'b1'));
   await fixture.post(fixture.tool('bash', 'b2'));
   assert.match(await fixture.prompt(), /Timeline checkpoint/);
@@ -420,6 +438,37 @@ test('PTC 中嵌套的 timeline_tasks 也会更新进度并清掉提醒', async 
   await fixture.post(fixture.tool('bash', 'b3'));
   await fixture.post(fixture.tool('bash', 'b4'));
   assert.match(await fixture.prompt(), /Timeline checkpoint/, '嵌套进展后必须重新累计两格');
+});
+
+test('PTC 嵌套工作工具逐个计数，外层 run_code 不重复计数，嵌套进展会清零', async () => {
+  const fixture = setup({
+    trees: [makeTree([task('a', 'pending')])],
+    config: { reminderSteps: 2, gateAfterSteps: 4 },
+  });
+  const outer = (token) => fixture.tool('run_code', `outer-${token}`, { token });
+  const nested = (name, id, token) => fixture.tool(name, id, { parent: { token } });
+
+  await fixture.post(nested('bash', 'c1', 'p1'));
+  await fixture.post(nested('bash', 'c2', 'p1'));
+  assert.match(await fixture.prompt(), /Timeline checkpoint/);
+  await fixture.post(outer('p1'));
+  assert.equal(fixture.activeRestrictions().length, 0, '外层 run_code 不能重复计数');
+
+  await fixture.post(nested('bash', 'c3', 'p2'));
+  await fixture.post(nested('bash', 'c4', 'p2'));
+  assert.equal(fixture.activeRestrictions().length, 1, '嵌套工作工具与 raw 工具同样累计到门禁');
+  assert.match(await fixture.prompt(), /Progress gate active/);
+
+  await fixture.post(nested('timeline_tasks', 't1', 'p3'), {
+    value: { receipt: receipt({ before: 0, after: 0.5, tasks: [{ id: 'a', status: 'active' }] }) },
+  });
+  await fixture.post(outer('p3'));
+  assert.equal(fixture.activeRestrictions().length, 0, '嵌套进展解除门禁');
+  assert.equal(await fixture.prompt(), '');
+
+  await fixture.post(outer('p4'));
+  await fixture.post(outer('p5'));
+  assert.match(await fixture.prompt(), /Timeline checkpoint/, '纯 run_code 仍按一次工作工具计数');
 });
 
 test('进度工具本身不可见或 tools.restrict 失败时不会安装死锁限制，也不抛错', async () => {
@@ -507,7 +556,7 @@ test('Timeline 关闭时 todo 提醒、超期限制与完成状态生效', async
 });
 
 test('Timeline 开启时 todo_write 不替代 timeline_tasks 进度', async () => {
-  const fixture = setup({ trees: [makeTree([task('a', 'pending')])] });
+  const fixture = setup({ trees: [makeTree([task('a', 'pending')])], config: { reminderSteps: 2 } });
   await fixture.post(fixture.tool('bash', 'c1'));
   await fixture.post(fixture.tool('todo_write', 'w1'), {
     value: { todos: [{ content: '替代不了时间线', status: 'in_progress' }] },
@@ -518,7 +567,7 @@ test('Timeline 开启时 todo_write 不替代 timeline_tasks 进度', async () =
 });
 
 test('报告等旁路请求不消费提醒；提醒只追加到本次主请求的 system 消息，不产生 user 消息', async () => {
-  const fixture = setup({ trees: [makeTree([task('a', 'pending')])] });
+  const fixture = setup({ trees: [makeTree([task('a', 'pending')])], config: { reminderSteps: 2 } });
   await fixture.post(fixture.tool('bash', 'c1'));
   await fixture.post(fixture.tool('bash', 'c2'));
 
@@ -619,7 +668,7 @@ test('长提醒之间至少隔一个 commentaryMs', async () => {
 });
 
 test('同一个工具只计一次，reminderSteps: 2 需要两个工具', async () => {
-  const fixture = setup({ trees: [makeTree([task('a', 'pending')])] });
+  const fixture = setup({ trees: [makeTree([task('a', 'pending')])], config: { reminderSteps: 2 } });
   fixture.start(1);
   fixture.assistant(1, 1, [call('c1')]);
   await fixture.post(fixture.tool('bash', 'c1'));

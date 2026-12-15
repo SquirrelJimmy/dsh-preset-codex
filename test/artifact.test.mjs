@@ -111,7 +111,8 @@ test('五处与 standard 的刻意差异仍在', () => {
   assert.match(artifact, /^ {16}intervalSteps: 8$/m);
   assert.match(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/codex-guard\.js'$/m);
   assert.match(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/timeline-report-guard\.js'$/m);
-  assert.match(artifact, /^ {14}gateAfterSteps: 6$/m);
+  assert.match(artifact, /^ {14}reminderSteps: 3$/m);
+  assert.match(artifact, /^ {14}gateAfterSteps: 16$/m);
   assert.match(artifact, /^ {14}budgetRatio: 0\.8$/m);
   assert.match(artifact, /^ {14}charsPerToken: 1\.5$/m);
   assert.doesNotMatch(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/timeline-close-guard\.js'$/m);
