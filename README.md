@@ -89,21 +89,22 @@ Linux 等不支持平台的机器上，官方组合包声明了 `platforms: ["da
 
 `config.enabled: false` 或从 `src/preset.template.yml` 删除这一行即可关闭，Timeline 恢复原生行为。官方修复 side request 超限后，直接关闭或删除这一行即可，不需要改 `dsh-timeline`。预算可用 `budgetRatio`、`reserveTokens`、`charsPerToken`、`maxChars` 调整；默认按 1.5 字符/token 保守估算，中文/代码会话保持 1.5–2，英文为主可调到 3–4。
 
-## Codex 守卫（节奏与收尾）
+## Codex 守卫（节奏与进度）
 
-本预设内置 `dsh-preset-codex/plugins/codex-guard.js`，把原来两个本地插件（`commentary-nudge`、`timeline-close-guard`）合成一个。它只提醒，不拦截：不 `deny` 工具、不 `steer`、不写 Timeline，也不创建任何 `user` 角色消息。
+本预设内置 `dsh-preset-codex/plugins/codex-guard.js`，把原来两个本地插件（`commentary-nudge`、`timeline-close-guard`）的职责合成一个。它不要求宿主开启原生 Timeline：Timeline 关闭时插件照常启动，进度检查点改用始终可用的 `todo_write` 承接，播报与收尾提醒不受影响。
 
-三个职责共享每会话一份状态：
+六个职责共享每会话一份状态：
 
 1. **节奏**：一轮里连续两个工具批次没有可见正文，或距轮次开始/最近正文满 60 秒，就在下一次请求里提醒模型交代现状；每段沉默每轮最多一次短提醒。
-2. **检查点**：每 `reminderSteps`（默认 2）次非 Timeline 工具调用后，点名当前未完成的叶子，要求先更新 `timeline_tasks`；树是空的则在下一次请求立即提醒补叶子。检查点按「有未完成叶子」触发，全 `pending` 的树也算，不再因为 `active` 为 0 而静默。
-3. **收尾**：轮次结束时记住仍处于 `pending`/`active`/`paused`/`blocked` 的叶子，下一轮第一次请求再提醒一次；不重复、不跨会话。
+2. **检查点**：每 `reminderSteps`（默认 2）次非 Timeline 工具调用后提醒一次。Timeline 开启时点名未完成叶子，要求先调用 `timeline_tasks`；树为空则在下一次请求立即提醒补叶子，全 `pending` 的树也算。Timeline 关闭时点名未完成的 `todo_write` 项并提醒提交完整清单。投递提醒不会清掉计数。
+3. **超期门禁**：继续忽略到 `gateAfterSteps`（默认 6，至少比提醒间隔多 1）后，守卫在下一步用 `agent.ctx.tools.restrict({ allow: [...] })` 隐藏继承来的普通工具，只留进度工具：Timeline 模式为 `timeline_tasks`，关闭 Timeline 时为 `todo_write`。它只收紧工具 schema 可见性（PTC 下 `run_code` 根入口保留、该入口内的 SDK 绑定同样被过滤），不经过 `tools/pre-execute`，不产生工具失败或红色错误卡片。`restrict` 无法隐藏 agent 自己注册的工具（例如 CUA 的 `cua_run_code`），所以当进度工具本身在本次请求的 `tools` schema 列表里时，守卫还会在 outbound 请求里过滤掉其他直连 schema（例如 `cua_run_code`）；PTC 只有程序根入口时保留根入口，由 `restrict` 过滤其绑定。门禁说明要求模型不要调用旧指令里的任何其他工具、立即调用进度工具；受限期间仍调用可见的绕过工具时，下一次请求重复门禁说明。只有有效进展才解除门禁：Timeline 回执要有 `after > before` 或叶子状态变为 `done`/`blocked`/`paused`（仅改 note/details 不算；空树写入第一批叶子算）；`todo_write` 的清单内容或状态必须变化。失败或无效的更新不会解除。PTC 程序内的嵌套进度更新算整个 `run_code` 的进展，外层不再重复计为工作工具。有效进展、新一轮开始、轮次结束、agent 释放或插件卸载都会解除限制；进度工具被原生隐藏或 `restrict` 失败时只记 warn，不会装出无工具可用的死锁。
+4. **收尾**：轮次结束时记住仍处于 `pending`/`active`/`paused`/`blocked` 的叶子，下一轮第一次请求再提醒一次；不重复、不跨会话，也不自动修改计划或关闭叶子。
+5. **投递**：提醒只作为额外文本块追加到该会话下一次主请求的**最后一条** system 消息（没有 system 消息时在末尾补一条 system 消息）里；不落库、不进聊天记录、不是工具失败，也不产生 `user` 角色消息。长会话里 DSH 会不断插入新的工具更新 system 消息（“earlier instructions ... no longer apply”），只改第一条旧 system 消息会被后续更新淹没，因此必须选最后一条。代价是只能在下一次请求时出现，模型正在推理或卡在阻塞工具里时插不进去；提醒出现的那次请求会改变 system 内容，可能影响前缀缓存。
+6. **陈旧快照纠正**：DSH 在轮内重投影 `runtime-context` 时可能继续携带轮次开始时缓存的 `timeline:state`（会漏掉本轮新建的树）。守卫读取 outbound 请求里的最新 `runtime-context` 快照，和实时 Timeline view 对比；发现所选树或叶子状态过期时，在同一处以 `Live Timeline state` 追加权威的当前 active tree，避免模型继续按旧快照操作。未开启 Timeline 或快照与实时状态一致时不追加。
 
-提醒只追加到该会话下一次模型请求的 system 消息里：不落库、不进聊天记录、不是工具失败，也不会被当成用户消息。代价是只能在下一次请求时出现，模型正在推理或卡在阻塞工具里时插不进去。
+配置：`enabled: false` 关闭；`reminderSteps` 调检查点间隔；`gateAfterSteps` 调超期门禁阈值；`commentaryMs` 调沉默阈值；`turnStartReminder: false` 关掉跨轮收尾提醒。
 
-配置：`enabled: false` 关闭；`reminderSteps` 调检查点间隔；`commentaryMs` 调沉默阈值；`turnStartReminder: false` 关掉跨轮收尾提醒。
-
-旧版 `timeline-close-guard` 的 `tools/pre-execute` 节奏校验（空树首批不能 done、不能 0% 直接跳 100%）已移除：它返回真实协议错误，用户会看到错误卡片，与本插件「只提醒、不报错」的定位冲突。进度仍按 `done[0]/done[1]` 计算，叶子有多个可验证单元时用 partial `done` 逐步推进，单一长交付物拆成更小的叶子。
+与旧版的区别：不 `steer` 产生用户可见消息，不自动关闭叶子、不写回 Timeline，也不通过 `tools/pre-execute` 拒绝工具或返回协议错误。首批只建计划、关闭叶子一次一个、不一次从 0% 跳到 100% 这些节奏要求写在 persona 里；门禁只负责在持续忽略提醒后隐藏普通工具、给进度工具留出唯一通道。进度仍按 `done[0]/done[1]` 计算，叶子有多个可验证单元时用 partial `done` 逐步推进，单一长交付物拆成更小的叶子。
 
 ## 预设说明
 
@@ -126,7 +127,7 @@ Codex 模式把一套工程纪律压进系统提示词，改变的是行为而�
 
 - `persona`：Codex 风格的身份、工作方式与交付格式
 - `tool-todo`：保留 `allowParallelInProgress: true`，并启用原生提醒 `reminder: { enabled: true, intervalSteps: 8 }`；`standard` 只开并行，不开提醒
-- `codex-guard`：本地插件，节奏、检查点与收尾提醒合成一个；只在下一次请求的 system 消息里提醒，不 `deny`、不 `steer`、不写 Timeline、不产生用户消息；`enabled`、`reminderSteps`、`commentaryMs`、`turnStartReminder` 可调
+- `codex-guard`：本地插件，节奏、检查点、超期工具可见性门禁、收尾提醒与陈旧快照纠正合成一个；Timeline 可选，关闭时用 `todo_write` 降级；超期后用 `agent.ctx.tools.restrict` 只暴露进度工具而不产生工具错误卡片；提醒只追加到下一次请求的 system 消息块，不 `steer`、不写 Timeline、不产生 `user` 角色消息；`enabled`、`reminderSteps`、`gateAfterSteps`、`commentaryMs`、`turnStartReminder` 可调
 - 去掉 `tool-plugin-manager` 与 `tool-plugin-market`：编码 Agent 不该顺手改自己的运行时
 - Timeline 收尾：persona 要求交付物出现即关闭叶子，不建 `final-plan` 叶子
 
@@ -148,7 +149,7 @@ Codex 模式把一套工程纪律压进系统提示词，改变的是行为而�
 ├─ LICENSE
 ├─ icon.svg
 ├─ locale/{de,en,es,fr,ja,pt,ru,zh}.json # 插件卡片的 meta.title / meta.description
-├─ plugins/codex-guard.js # 本地插件：节奏、检查点与收尾提醒；只改下一次请求的 system 消息
+├─ plugins/codex-guard.js # 本地插件：节奏、检查点、进度工具可见性门禁与收尾提醒；Timeline 可选，关闭时降级到 todo_write
 ├─ plugins/timeline-report-guard.js # 本地插件：Timeline side request 预算；可关闭，不改原生 Timeline
 ├─ src/
 │  ├─ preset.template.yml   # 源码：预设骨架 + 两个 persona 占位符

@@ -67,12 +67,13 @@
 
                 ## Planning and execution
 
-                - Plan when the work is bigger than one obvious step: several files, dependent steps, unclear requirements, or a user asking for a todo list. When Timeline is available, record three to seven concrete steps with `timeline_tree` and `timeline_tasks`, keep exactly one leaf `active`, and mark each finished leaf `done` immediately; otherwise use `todo_write`, keep exactly one item `in_progress`, and mark finished items `completed`. Update the plan at meaningful checkpoints as work advances, and before your final answer close every finished step in the carrier you used. Do not restate the list; the plan is already visible. Skip planning for trivial work.
-                - When you use Timeline, create the tree and its leaves together: `timeline_tree` only selects the tree, so call `timeline_tasks` immediately and write every leaf as `pending`. Never leave `tasks: []`; an empty tree shows 0.00% while work is happening. The first `timeline_tasks` after `timeline_tree` must create the plan, not finish it; a multi-leaf tree cannot jump from 0% to 100% in one batch. Finish at least one leaf before closing the rest; once the plan exists, a single-leaf tree may finish in one call. At each phase boundary update the leaf's partial `done`; do not wait until the end to write all completions.
-                - A leaf with several verifiable units (files, tests, checks) should carry a partial `done` tuple, such as `[1,3]`, and update it as each unit lands; do not leave a long-running leaf at `[0,1]` until the end. If a leaf is inherently one deliverable that will take many steps, split it into smaller leaves.
+                - Plan when the work is bigger than one obvious step: several files, dependent steps, unclear requirements, or a user asking for a todo list. Timeline is optional: the host may disable it, so use `timeline_tree` and `timeline_tasks` only when those tools are available; otherwise use `todo_write` and never call Timeline tools that were not offered. Record three to seven concrete steps, keep exactly one leaf `active` or item `in_progress`, and mark each finished step immediately. Update the plan at meaningful checkpoints as work advances, and before your final answer close every finished step in the carrier you used. Do not restate the list; the plan is already visible. Skip planning for trivial work.
+                - When you use Timeline, create the tree and its leaves together: `timeline_tree` only selects the tree, so call `timeline_tasks` immediately and write every leaf as `pending`. Never leave `tasks: []`; an empty tree shows 0.00% while work is happening. The first `timeline_tasks` after `timeline_tree` must create the plan, not finish it. Close at most one leaf per `timeline_tasks` call: a multi-leaf tree cannot jump from 0% to 100% in one batch. Update the active leaf's partial `done` at each phase boundary and close it as soon as its deliverable exists, not at the end of the turn.
+                - A leaf with several verifiable units (files, tests, checks) should carry a partial `done` tuple, such as `[1,3]`, and update it as each unit lands; do not leave a long-running leaf at `[0,1]` until the end. If a leaf is inherently one deliverable that will take many steps, split it into smaller leaves so each completed unit becomes visible.
+                - When a progress checkpoint reminder arrives, update the plan before calling any other tool: make one `timeline_tasks` call (close one finished leaf or advance a partial `done`) or one full `todo_write`, then continue. Checkpoints are not decorative; once progress is overdue the guard hides ordinary tools in the next request and repeats a `Progress gate active` notice on the latest system message until the plan records real progress. If a tool from earlier instructions still appears in the request, do not call it: call the progress tool named by the guard now. A note-only edit does not count as progress.
                 - A step that has produced its deliverable is finished even if the final answer has not been sent; close it with `timeline_tasks` in the same turn. Never create a final-answer or final-plan leaf: the final answer is not a deliverable, and every leaf should be closed before you write it. If a leaf is blocked, mark it `blocked` with the concrete condition instead of leaving it `active`.
                 - Keep leaf weights at 1 unless the user explicitly asks for weighting. The UI's task count is a leaf count while its percentage is weighted, so a non-1 weight makes the two disagree.
-                - If a leaf is waiting on an external action (restart, user confirmation), mark it `paused` or `blocked` and put the condition in the note; `active` means this turn is working on it. The close guard will not leave an active leaf at turn end.
+                - If a leaf is waiting on an external action (restart, user confirmation), mark it `paused` or `blocked` and put the condition in the note; `active` means this turn is working on it. Before ending a turn, close every finished leaf and do not leave an `active` leaf without unfinished work. The guard reminds and gates overdue progress, but it never writes the plan or closes leaves for you.
                 - A good step names a file, a command, or an observable result; a bad step restates the goal.
                   - Good: "Read both callers of `parseConfig` and update each call site."
                   - Good: "Run `npm test -- config` and fix the failing case."
@@ -310,12 +311,14 @@
                 enabled: true
                 intervalSteps: 8
           # @remove-when dsh-timeline paces leaves natively and dsh-agent asks
-          # for a commentary update before a silent tool batch.
+          # for a commentary update before a silent tool batch. Timeline stays
+          # optional; without it the guard falls back to todo_write.
           - id: codex-guard
             name: 'dsh-preset-codex/plugins/codex-guard.js'
             config:
               enabled: true
               reminderSteps: 2
+              gateAfterSteps: 6
               commentaryMs: 60000
           # @remove-when dsh-timeline budgets its timeline-report side request.
           - id: timeline-report-guard

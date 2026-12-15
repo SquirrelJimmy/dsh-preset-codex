@@ -98,6 +98,10 @@ test('persona 要求交付物出现即关闭叶子并禁止 final-plan 叶子', 
   assert.match(source, /Keep leaf weights at 1/);
   assert.match(source, /mark it `paused` or `blocked` and put the condition in the note/);
   assert.match(source, /Never use `ask_user_question` to ask for permission/);
+  assert.match(source, /host may disable it/);
+  assert.match(source, /Close at most one leaf per `timeline_tasks` call/);
+  assert.doesNotMatch(source, /closing several leaves in a single call is rejected/);
+  assert.match(source, /hides ordinary tools/);
 });
 
 test('五处与 standard 的刻意差异仍在', () => {
@@ -107,6 +111,7 @@ test('五处与 standard 的刻意差异仍在', () => {
   assert.match(artifact, /^ {16}intervalSteps: 8$/m);
   assert.match(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/codex-guard\.js'$/m);
   assert.match(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/timeline-report-guard\.js'$/m);
+  assert.match(artifact, /^ {14}gateAfterSteps: 6$/m);
   assert.match(artifact, /^ {14}budgetRatio: 0\.8$/m);
   assert.match(artifact, /^ {14}charsPerToken: 1\.5$/m);
   assert.doesNotMatch(artifact, /^ {12}name: 'dsh-preset-codex\/plugins\/timeline-close-guard\.js'$/m);
@@ -121,6 +126,9 @@ test('本地插件随包发布且可加载', async () => {
     assert.ok(existsSync(path.join(root, `plugins/${plugin}.js`)), `缺少 plugins/${plugin}.js`);
     const mod = await import(`${pkg.name}/plugins/${plugin}.js`);
     assert.equal(typeof mod.apply, 'function', `${plugin} 没有导出 apply`);
+    if (plugin === 'codex-guard') {
+      assert.deepEqual(mod.inject, ['llm'], 'codex-guard 不能把 timeline 作为必填依赖');
+    }
   }
 });
 

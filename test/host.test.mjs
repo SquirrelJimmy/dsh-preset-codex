@@ -93,6 +93,24 @@ const textOf = (parts) => Array.isArray(parts)
   ? parts.filter((part) => part.type === 'text').map((part) => part.text).join('\n')
   : '';
 
+function requestToolNames(request) {
+  const tools = Array.isArray(request?.tools) ? request.tools : [];
+  return tools
+    .map((tool) => tool?.name ?? tool?.function?.name ?? tool?.definition?.name)
+    .filter(Boolean)
+    .sort();
+}
+
+function requestSystemText(request) {
+  const parts = [];
+  if (typeof request?.system === 'string') parts.push(request.system);
+  else if (request?.system) parts.push(textOf(request.system.content ?? []));
+  for (const message of request?.messages ?? []) {
+    if (message?.role === 'system') parts.push(textOf(message.content ?? []));
+  }
+  return parts.filter(Boolean).join('\n');
+}
+
 async function exerciseTurn(host, presentation, testContext) {
   const load = (name) => host.require(`@deepseek-ai/${name}`);
   const { Context } = load('cordis');
@@ -277,6 +295,337 @@ async function checkReportRoute(host) {
   assert.match(JSON.stringify(seen[0].messages[1]), /earlier message\(s\) omitted/);
 }
 
+async function exerciseGate(host, presentation, mode, testContext) {
+  const load = (name) => host.require(`@deepseek-ai/${name}`);
+  const { Context } = load('cordis');
+  const { LlmRuntime, LlmAdapter, createUserMessage } = load('dsh-llm');
+  const { SessionId } = load('dsh-session');
+  const { SessionStore } = load('dsh-session-store');
+  const { PersistedSessionDataService } = load('dsh-session-data-persisted');
+  const { SessionProjectionRegistry } = load('dsh-session-projection');
+  const { SystemPrompt } = load('dsh-system-prompt');
+  const { ToolRuntime, defineTool } = load('dsh-tools');
+  const { AgentRegistry } = load('dsh-agent');
+  const { AgentLoop } = load('dsh-agent-loop');
+  const ptc = presentation === 'ptc';
+  const progressTool = mode === 'timeline' ? 'timeline_tasks' : 'todo_write';
+  const todosSeed = [{ content: 'Gate fixture item', status: 'in_progress' }];
+  const todosAfter = [{ content: 'Gate fixture item', status: 'completed' }];
+  const probeProgram = 'return await tools.host_probe({});';
+  const seedProgram = `return await tools.todo_write(${JSON.stringify({ todos: todosSeed })});`;
+  const progressProgram = mode === 'timeline'
+    ? 'return await tools.timeline_tasks({});'
+    : `return await tools.todo_write(${JSON.stringify({ todos: todosAfter })});`;
+  const runCode = (id, code) => toolCall(id, 'run_code', { code, description: 'Exercise progress gate' });
+  const workCall = (id) => (ptc ? runCode(id, probeProgram) : toolCall(id, 'host_probe', {}));
+  const progressCall = mode === 'timeline'
+    ? toolCall('progress', 'timeline_tasks', {})
+    : toolCall('progress', 'todo_write', { todos: todosAfter });
+  const script = [
+    ...(mode === 'todo'
+      ? [response(ptc ? [runCode('seed', seedProgram)] : [toolCall('seed', 'todo_write', { todos: todosSeed })], 'tool-calls')]
+      : []),
+    ...Array.from({ length: 6 }, (_, index) => response([workCall(`work-${index + 1}`)], 'tool-calls')),
+    response(ptc ? [runCode('progress', progressProgram)] : [progressCall], 'tool-calls'),
+    response([workCall('after-progress')], 'tool-calls'),
+    response([text('Gate fixture complete.')], 'stop'),
+  ];
+  const gateIndex = mode === 'todo' ? 7 : 6;
+  const requests = [];
+  class ScriptedAdapter extends LlmAdapter {
+    async resolveModel(provider, model) {
+      return { provider, id: model, name: model };
+    }
+
+    async *stream(options) {
+      requests.push(options);
+      const chunks = script[requests.length - 1];
+      assert.ok(chunks, 'Unexpected extra model request');
+      yield* chunks;
+    }
+  }
+
+  const ctx = new Context();
+  await ctx.plugin(LlmRuntime);
+  await ctx.plugin(SessionStore);
+  await ctx.plugin(PersistedSessionDataService);
+  await ctx.plugin(SessionProjectionRegistry);
+  await ctx.plugin(SystemPrompt);
+  await ctx.plugin(ToolRuntime);
+  if (mode === 'timeline') {
+    const leaf = { id: 'leaf-a', title: 'Leaf A', status: 'active' };
+    ctx.provide('timeline', {
+      stateOf: () => ({
+        view: {
+          activeTreeId: 'tree-gate',
+          trees: [{ id: 'tree-gate', title: 'Gate Tree', tasks: [leaf] }],
+        },
+      }),
+    });
+  }
+  if (ptc) {
+    ctx.provide('workingDirectory', { ensure: () => process.cwd() });
+    ctx.provide('ptcRuntime', {
+      language: 'typescript',
+      resolve: (request) => ({ ...request, timeoutMs: 10_000 }),
+      async run({ program, bindings }) {
+        const tools = bindings[0].functions;
+        if (program === probeProgram) return { output: [], value: await tools.host_probe({}) };
+        if (mode === 'todo' && program === seedProgram) {
+          return { output: [], value: await tools.todo_write({ todos: todosSeed }) };
+        }
+        if (program === progressProgram) {
+          return {
+            output: [],
+            value: mode === 'timeline'
+              ? await tools.timeline_tasks({})
+              : await tools.todo_write({ todos: todosAfter }),
+          };
+        }
+        assert.fail(`Unexpected PTC gate program: ${program}`);
+      },
+      release: async () => {},
+    });
+    await ctx.plugin(load('dsh-tool-registry-ptc'), { maxSubCallsPerMinute: 1024 });
+  } else {
+    await ctx.plugin(load('dsh-tool-registry-native'));
+  }
+  await ctx.plugin(AgentRegistry);
+  const loop = ctx.plugin(AgentLoop);
+  testContext.after(() => loop.dispose());
+  await loop;
+  await ctx.plugin(load('dsh-tool-todo'), {
+    allowParallelInProgress: true,
+    reminder: { enabled: false },
+  });
+  if (mode === 'timeline') {
+    ctx.tools.register(defineTool({
+      name: 'timeline_tasks',
+      description: 'Update Timeline tasks for the fixture',
+      parameters: {},
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            content: { type: 'string', required: true },
+            receipt: { type: 'json', required: true },
+          },
+        },
+        render: (_args, value) => [text(value.content)],
+      },
+      async execute() {
+        return {
+          content: JSON.stringify({
+            tree: 'tree-gate',
+            progress: { progress: 0.5, status: 'active' },
+            priorities: [],
+          }),
+          receipt: {
+            before: 0,
+            after: 0.5,
+            total: 1,
+            tasks: [{ id: 'leaf-a', title: 'Leaf A', status: 'active' }],
+          },
+        };
+      },
+    }));
+  }
+  await ctx.plugin(codexGuard, { now: () => Date.now() });
+  const results = [];
+  ctx.on('tools/result', (exec, result) => results.push({ exec, result }));
+  ctx.tools.register(defineTool({
+    name: 'host_probe',
+    description: 'Exercise the installed tool invocation pipeline',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_args, value) => [text(value)] },
+    async execute() {
+      return 'probe succeeded';
+    },
+  }));
+  ctx.llm.registerAdapter(['mock'], new ScriptedAdapter());
+  const agent = await ctx.agentLoop.create(
+    SessionId(`codex-gate-${presentation}-${mode}`),
+    { provider: 'mock', model: 'mock' },
+  );
+  if (!ptc) {
+    // A tool registered directly on the agent scope is exempt from
+    // tools.restrict (as CUA's cua_run_code is in real sessions). The gate
+    // must still keep only the progress tool in the outbound schema.
+    agent.ctx.tools.register(defineTool({
+      name: 'cua_run_code',
+      description: 'Agent-owned tool that survives tools.restrict',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_args, value) => [text(value)] },
+      async execute() {
+        return 'owned tool';
+      },
+    }));
+  }
+  agent.followup(createUserMessage({ content: [text('Run the gate fixture.')], source: { kind: 'user' } }));
+  await agent.whenIdle();
+
+  const expectedRequests = mode === 'todo' ? 10 : 9;
+  assert.equal(requests.length, expectedRequests, `Expected ${expectedRequests} model requests, got ${requests.length}`);
+  const gateRequest = requests[gateIndex];
+  assert.deepEqual(
+    requestToolNames(gateRequest),
+    ptc ? ['run_code'] : [progressTool],
+    'the overdue request must expose only the progress tool',
+  );
+  const gateSystem = requestSystemText(gateRequest);
+  assert.match(gateSystem, /Progress gate active/);
+  assert.match(gateSystem, /do not call any other tool/);
+  if (ptc) {
+    // PTC emits later system messages that supersede earlier SDK blocks; the
+    // model acts on the latest declaration block.
+    const effectiveSdk = gateSystem.slice(Math.max(0, gateSystem.lastIndexOf('The following replaces')));
+    assert.match(effectiveSdk, new RegExp(progressTool));
+    assert.doesNotMatch(effectiveSdk, /\bhost_probe\b/, 'ordinary bindings must be hidden in the SDK gate');
+  }
+  const restoredRequest = requests[gateIndex + 1];
+  const restored = requestToolNames(restoredRequest);
+  if (ptc) {
+    assert.deepEqual(restored, ['run_code']);
+    const restoredSystem = requestSystemText(restoredRequest);
+    const restoredSdk = restoredSystem.slice(Math.max(0, restoredSystem.lastIndexOf('The following replaces')));
+    assert.match(restoredSdk, /\bhost_probe\b/, 'work bindings must return to the SDK after real progress');
+    assert.match(restoredSdk, new RegExp(progressTool));
+  } else {
+    assert.ok(
+      restored.includes('host_probe'),
+      `work tools must be restored after real progress, got: ${restored.join(', ')}`,
+    );
+    assert.ok(restored.includes('cua_run_code'), 'agent-owned tools must be visible again after real progress');
+    assert.ok(restored.length > 1, `restriction must be lifted, got: ${restored.join(', ')}`);
+  }
+  assert.ok(results.every(({ result }) => !result.isError), 'the gate must never create error result cards');
+  const progressCalls = results.filter(({ exec }) => exec.name === progressTool);
+  assert.equal(progressCalls.length, mode === 'todo' ? 2 : 1);
+  assert.ok(progressCalls.every(({ result }) => !result.isError));
+  assert.equal(
+    results.filter(({ exec, result }) => exec.name === 'host_probe' && !exec.parent && !result.isError).length,
+    ptc ? 0 : 7,
+  );
+  assert.equal(
+    results.filter(({ exec, result }) => exec.name === 'host_probe' && exec.parent != null && !result.isError).length,
+    ptc ? 7 : 0,
+  );
+  const events = agent.session.snapshotEvents();
+  assert.equal(
+    events.filter((event) => event.type === 'user/message' && event.data.source.kind === 'codex-guard').length,
+    0,
+    'codex-guard must not persist a message',
+  );
+  assert.deepEqual(
+    events.filter((event) => event.type === 'turn/end').map((event) => event.data.reason.kind),
+    ['completed'],
+  );
+}
+
+async function exerciseNoTimeline(host, testContext) {
+  const load = (name) => host.require(`@deepseek-ai/${name}`);
+  const { Context } = load('cordis');
+  const { LlmRuntime, LlmAdapter, createUserMessage } = load('dsh-llm');
+  const { SessionId } = load('dsh-session');
+  const { SessionStore } = load('dsh-session-store');
+  const { PersistedSessionDataService } = load('dsh-session-data-persisted');
+  const { SessionProjectionRegistry } = load('dsh-session-projection');
+  const { SystemPrompt } = load('dsh-system-prompt');
+  const { ToolRuntime, defineTool } = load('dsh-tools');
+  const { AgentRegistry } = load('dsh-agent');
+  const { AgentLoop } = load('dsh-agent-loop');
+  const todos = [
+    { content: 'Reach milestone', status: 'in_progress' },
+    { content: 'Finish no-Timeline fixture', status: 'pending' },
+  ];
+  const script = [
+    response([
+      text('I will track the task and run the probe without Timeline.'),
+      toolCall('todo', 'todo_write', { todos }),
+    ], 'tool-calls'),
+    response([toolCall('probe-1', 'host_probe', {})], 'tool-calls'),
+    response([toolCall('probe-2', 'host_probe', {})], 'tool-calls'),
+    response([text('No-Timeline fixture complete.')], 'stop'),
+  ];
+  const requests = [];
+  class ScriptedAdapter extends LlmAdapter {
+    async resolveModel(provider, model) {
+      return { provider, id: model, name: model };
+    }
+
+    async *stream(options) {
+      requests.push(options);
+      const chunks = script[requests.length - 1];
+      assert.ok(chunks, 'Unexpected extra model request');
+      yield* chunks;
+    }
+  }
+
+  const ctx = new Context();
+  await ctx.plugin(LlmRuntime);
+  await ctx.plugin(SessionStore);
+  await ctx.plugin(PersistedSessionDataService);
+  await ctx.plugin(SessionProjectionRegistry);
+  await ctx.plugin(SystemPrompt);
+  await ctx.plugin(ToolRuntime);
+  await ctx.plugin(load('dsh-tool-registry-native'));
+  await ctx.plugin(AgentRegistry);
+  const loop = ctx.plugin(AgentLoop);
+  testContext.after(() => loop.dispose());
+  await loop;
+  await ctx.plugin(load('dsh-tool-todo'), {
+    allowParallelInProgress: true,
+    reminder: { enabled: false },
+  });
+  assert.equal(ctx.get('timeline'), undefined, 'the no-Timeline fixture must not provide Timeline');
+  await ctx.plugin(codexGuard);
+  const results = [];
+  ctx.on('tools/result', (exec, result) => results.push({ exec, result }));
+  ctx.tools.register(defineTool({
+    name: 'host_probe',
+    description: 'Exercise the installed tool pipeline without Timeline',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_args, value) => [text(value)] },
+    async execute() {
+      return 'probe succeeded';
+    },
+  }));
+  ctx.llm.registerAdapter(['mock'], new ScriptedAdapter());
+  const agent = await ctx.agentLoop.create(SessionId('codex-no-timeline'), { provider: 'mock', model: 'mock' });
+  agent.followup(createUserMessage({ content: [text('Run the fixture.')], source: { kind: 'user' } }));
+  await agent.whenIdle();
+
+  assert.deepEqual(results.map(({ exec, result }) => [exec.name, exec.parent != null, result.isError]), [
+    ['todo_write', false, false],
+    ['host_probe', false, false],
+    ['host_probe', false, false],
+  ]);
+  assert.equal(requests.length, 4, 'the session must start and finish with Timeline disabled');
+  const events = agent.session.snapshotEvents();
+  const turnEnds = events.filter((event) => event.type === 'turn/end');
+  assert.deepEqual(turnEnds.map((event) => event.data.reason.kind), ['completed']);
+  assert.equal(
+    events.filter((event) => event.type === 'user/message' && event.data.source.kind === 'codex-guard').length,
+    0,
+    'codex-guard must not persist a message',
+  );
+  const outbound = requests[3];
+  const systemContent = [
+    ...(outbound.system ? [{ role: 'system', content: typeof outbound.system === 'string'
+      ? [{ type: 'text', text: outbound.system }]
+      : outbound.system.content }] : []),
+    ...outbound.messages.filter((message) => message.role === 'system'),
+  ];
+  const reminder = systemContent.map((message) => textOf(message.content ?? [])).join('\n');
+  for (const expected of ['without a visible update', 'Todo checkpoint', 'Reach milestone']) {
+    assert.equal(reminder.split(expected).length - 1, 1, `Expected this reminder text once: ${expected}`);
+  }
+  for (const message of outbound.messages.filter((entry) => entry.role === 'user')) {
+    assert.doesNotMatch(textOf(message.content), /Todo checkpoint|without a visible update/);
+  }
+}
+
 test('installed DSH host', async (testContext) => {
   const manifest = resolveInstalledHost();
   if (!manifest) return testContext.skip(`Cannot resolve ${cliPackage}`);
@@ -293,4 +642,12 @@ test('installed DSH host', async (testContext) => {
   }
   await testContext.test(`timeline-report side request is trimmed in DSH ${host.version}`, { timeout: 10_000 },
     () => checkReportRoute(host));
+  await testContext.test(`no-Timeline turn starts and falls back to todo reminders in DSH ${host.version}`, { timeout: 10_000 },
+    (turnContext) => exerciseNoTimeline(host, turnContext));
+  for (const presentation of ['raw', 'ptc']) {
+    for (const mode of ['timeline', 'todo']) {
+      await testContext.test(`${presentation} progress gate hides work tools in ${mode} mode and unlocks on real progress`, { timeout: 15_000 },
+        (turnContext) => exerciseGate(host, presentation, mode, turnContext));
+    }
+  }
 });
