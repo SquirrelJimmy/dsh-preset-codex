@@ -1,6 +1,11 @@
 # dsh-preset-codex 预设行（模板）。
 # persona 的两段文本由 src/persona/{prefix,suffix}.md 注入，构建产物见根目录 cordis.patch.yml。
 - insert:
+    - id: codex-preset-controls
+      name: dsh-preset-codex
+      config:
+        reportReasoningEffort: inherit
+        reportMaxTokens: 0
     - id: preset-codex
       name: '@deepseek-ai/dsh-agent-preset'
       config:

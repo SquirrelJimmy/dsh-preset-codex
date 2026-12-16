@@ -135,10 +135,11 @@
 - Timeline 的 leaf report 会把主请求的完整 `messages` 复制进 `timeline-report` side request；side request 按设计绕过压缩，长会话会超过模型上下文。这个修复放在本预设的 `plugins/timeline-report-guard.js`，不改 `dsh-timeline` 本体，也不替换 Timeline 工具。
 - guard 按 `prepared.context.contextWindow`（路由上下文，`PreparedLlmCall` 没有 `model` 字段）、`budgetRatio`、`reserveTokens`、`charsPerToken`、`maxChars` 计算字符预算；保留 system 消息，从最新完整 turn 往前装，tool call 与 tool result 留在同一 turn。被省略的早期消息以 notice 告知模型。
 - 路由不上报 `contextWindow` 时回落到 1M（`DEFAULTS.contextWindow`，可用同名配置项覆盖）。内置 DeepSeek 模型都会上报窗口，正常路径由 host 用例 `checkReportRoute` 覆盖；自定义 report 模型若既不上报窗口、又小于 1M，需要手动调低 `contextWindow`。
+- Timeline 的报告记录没有 `treeId`，`view.reports` 是会话级历史，停止旧时间线后其摘要仍会进入新报告的 `previous`/`children` 与 rollup。guard 另外包装 `timeline.stateOf(session)`，回放 `session.snapshotEvents()` 中的 `plugin:timeline/*` 记录，按当前活动树的激活边界只保留边界之后生成的报告；`tree` 更新同一活动树不移动边界，`select`/`remove` 切换活动树时移动边界，继承事件按原生投影规则跳过 `report`/`failure`。拿不到会话事件时退回原生 state。
 - `config.enabled: false` 或删除 `timeline-report-guard` 行即可恢复原生行为；官方修复后直接关闭/删除这一行，不需要改 `dsh-timeline`。
-- `dsh-plugin-compat` 的 Timeline 补丁已删除（compat `0.2.3-alpha.3`）；guard 使用同一个 `Symbol.for('dsh-plugin-compat.timeline-patched')`，旧 compat 同时存在时不会重复 patch。
+- `dsh-plugin-compat` 的 Timeline 补丁已删除（compat `0.2.3-alpha.3`）；guard 的 `prepareCall` 补丁沿用 `Symbol.for('dsh-plugin-compat.timeline-patched')`，`stateOf` 报告过滤使用独立的 `Symbol.for('dsh-plugin-compat.timeline-report-history-patched')`，重复加载不会重复包装。
 - guard 只修“发给模型的 side request”，不修 `summary.ts` 在 `stream` 前 `record(resolved)` 的完整请求存储；要同时降低 Timeline 存储/重试成本，仍需上游在 `record` 前裁剪。
-- 退出条件：`dsh-timeline` 原生按模型 `contextWindow` 裁剪 `timeline-report` side request，或 changelog 明确修复 side-request 超限；随后删除本插件行与文件。
+- 退出条件：`dsh-timeline` 原生按模型 `contextWindow` 裁剪 `timeline-report` side request、原生按活动时间线过滤报告历史，或 changelog 明确修复 side-request 超限/报告历史串线；随后删除本插件行与文件。
 
 ## Codex 守卫（codex-guard）
 
@@ -203,3 +204,11 @@
 ## Codex 固定蓝本
 
 `reference/upstream.json` 固定 `29eb79e9866b...`（`rust-v0.170.0`）。`npm run upstream:check` 默认抓 `main`；内容与固定蓝本一致时只说明清单 commit 是来源记录，不是提示词差异。需要更新来源记录时再跑 `npm run upstream:sync`；不要为了消掉提示把蓝本换成 `main`。
+
+## Codex 预设隐藏控制器
+
+- 新增顶层插件行 `codex-preset-controls`（`name: dsh-preset-codex`，`main: plugins/preset-controls.js`），并新增客户端入口 `plugins/preset-controls-client.js`。设置页「Codex 控制器」是以后所有 Codex 预设隐藏配置项的总入口。
+- 控制器当前暴露两个 volatile 字段：`reportReasoningEffort`（`inherit`/`off`/`low`/`medium`/`high`/`max`，默认 `inherit`）与 `reportMaxTokens`（0..32768，0 表示继承 Timeline 默认 4096）。字段在 `dsh-settings` 命名空间 `codex-preset-controls` 中持久化，写入的是 profile 覆盖层，不改 Timeline 的 `timeline-experimental` 条目。
+- `plugins/timeline-report-guard.js` 在 `llm.prepareCall` 的 `configure` 阶段读取控制器值，仅对 Timeline 报告调用（`{provider, model}` 且带 `configure`）覆盖 `reasoningEffort` 与 `maxTokens`；模型不支持所选推理档位时回退到不高于该档位的受支持档位，避免报告请求直接报错。覆盖值随 `prepared.config` 固化，满足 `prepared.stream` 的一致性校验。
+- 控制器通过手写 schema 对象暴露 volatile 字段，不引入 `@deepseek-ai/schemastery` 运行时依赖；`dsh-settings` 的 `volatileForm` 仍可生成表单。客户端模块用 `window.__ModuleLoader__.load` 包装，只依赖宿主提供的 `react` 与 `configForms`/`slots` 服务。
+- 模板、包清单和客户端元数据（`main`、`exports['.']`、`exports['./client']`、`dsh.client.platform: web`）已同步；新增测试覆盖 schema 校验、volatile 热更新、guard 覆盖/回退、客户端注册与 manifest 入口。

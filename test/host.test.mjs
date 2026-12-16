@@ -64,7 +64,8 @@ function checkPreset(host) {
   const bundle = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const names = [...new Set([...artifact.matchAll(/^(?: {6}| {12}| {16})name: ['"]?([^'"\s]+)['"]?(?: +#.*)? *$/gm)]
     .map((match) => match[1]))].filter((name) =>
-    name !== 'cordis:group' && !name.startsWith(`${bundle.name}/`) && !name.startsWith('.') && !path.isAbsolute(name));
+    name !== 'cordis:group' && name !== bundle.name && !name.startsWith(`${bundle.name}/`)
+      && !name.startsWith('.') && !path.isAbsolute(name));
   assert.ok(names.length, 'No host plugin names found in the preset');
   const missing = [];
   for (const name of names) {

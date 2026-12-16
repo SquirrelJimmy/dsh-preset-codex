@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   apply,
+  filterTimelineReports,
+  replayTimelineHistory,
   resolveTimelineBudget,
   truncateTimelineRequest,
 } from '../plugins/timeline-report-guard.js';
@@ -19,6 +21,47 @@ const text = (role, value, extra = {}) => ({
   role,
   content: [{ type: 'text', text: value }],
   ...extra,
+});
+
+const timelineEvent = (type, seq, data = {}, extra = {}) => ({
+  type: `plugin:timeline/${type}`,
+  seq,
+  time: seq,
+  ignorable: true,
+  data: { version: 1, sessionId: 's1', ...data },
+  ...extra,
+});
+
+const treeEvent = (seq, treeId = 'tree-a', extra = {}) => timelineEvent('tree', seq, {
+  callId: `call-${seq}`,
+  tree: { id: treeId, createdAt: seq, updatedAt: seq, tasks: [] },
+  ...extra,
+});
+
+const reportEvent = (seq, reportId, extra = {}) => timelineEvent('report', seq, {
+  report: {
+    id: reportId,
+    level: 0,
+    start: seq,
+    end: seq,
+    policy: 'checkpoint',
+    children: [],
+    source: 'model',
+    toolCount: 0,
+    covered: 0,
+    contextSeq: seq,
+    summary: reportId,
+  },
+  ...extra,
+});
+
+const report = (id) => ({ id, level: 0, start: 0, end: 1, summary: id });
+
+const stateWithReports = (reports, overrides = {}) => ({
+  sessionId: 's1',
+  inherited: 0,
+  view: { activeTreeId: 'tree-b', trees: [], annotations: [], reports, error: null },
+  ...overrides,
 });
 
 test('under budget returns the original request object', () => {
@@ -194,4 +237,179 @@ test('两个 Context 各自走自己的 prepareCall', async () => {
   apply({ get: () => second }, settings);
   const prepared = await second.prepareCall({}, undefined, () => ({}));
   assert.equal(prepared.tag, 'second', 'second Context must not run the first instance');
+});
+
+test('report history only keeps reports generated since the active tree activated', () => {
+  const events = [
+    treeEvent(10, 'tree-a'),
+    reportEvent(20, 'r1'),
+    treeEvent(30, 'tree-b'),
+    reportEvent(40, 'r2'),
+    // A task update re-emits the active tree but must not move the boundary.
+    treeEvent(50, 'tree-b'),
+    reportEvent(60, 'r3'),
+  ];
+  const state = stateWithReports([report('r1'), report('r2'), report('r3')]);
+  const history = replayTimelineHistory(events, { sessionId: 's1', inherited: 0 });
+  const filtered = filterTimelineReports(state, history);
+
+  assert.deepEqual(filtered.view.reports.map((item) => item.id), ['r2', 'r3']);
+  assert.equal(filtered.view.activeTreeId, 'tree-b');
+});
+
+test('selecting the same tree keeps its reports; selecting another tree starts a new boundary', () => {
+  const sameTree = [
+    treeEvent(10, 'tree-a'),
+    reportEvent(20, 'r1'),
+    timelineEvent('select', 30, { callId: 'call-30', treeId: 'tree-a' }),
+    reportEvent(40, 'r2'),
+  ];
+  const kept = filterTimelineReports(
+    stateWithReports([report('r1'), report('r2')], {
+      view: { activeTreeId: 'tree-a', trees: [], annotations: [], reports: [report('r1'), report('r2')], error: null },
+    }),
+    replayTimelineHistory(sameTree, { sessionId: 's1' }),
+  );
+  assert.deepEqual(kept.view.reports.map((item) => item.id), ['r1', 'r2']);
+
+  const switched = [
+    treeEvent(10, 'tree-a'),
+    reportEvent(20, 'r1'),
+    treeEvent(30, 'tree-b'),
+    reportEvent(40, 'r2'),
+    timelineEvent('select', 50, { callId: 'call-50', treeId: 'tree-a' }),
+    reportEvent(60, 'r3'),
+  ];
+  const switchedState = stateWithReports([report('r1'), report('r2'), report('r3')], {
+    view: { activeTreeId: 'tree-a', trees: [], annotations: [], reports: [report('r1'), report('r2'), report('r3')], error: null },
+  });
+  const filtered = filterTimelineReports(switchedState, replayTimelineHistory(switched, { sessionId: 's1' }));
+  assert.deepEqual(filtered.view.reports.map((item) => item.id), ['r3']);
+});
+
+test('removing the active tree falls back in array order and advances the boundary', () => {
+  const events = [
+    treeEvent(10, 'tree-a'),
+    reportEvent(20, 'r1'),
+    treeEvent(30, 'tree-b'),
+    reportEvent(40, 'r2'),
+    timelineEvent('remove', 50, { treeId: 'tree-b' }),
+    reportEvent(60, 'r3'),
+  ];
+  const state = stateWithReports([report('r1'), report('r2'), report('r3')], {
+    view: { activeTreeId: 'tree-a', trees: [], annotations: [], reports: [report('r1'), report('r2'), report('r3')], error: null },
+  });
+  const filtered = filterTimelineReports(state, replayTimelineHistory(events, { sessionId: 's1' }));
+  assert.deepEqual(filtered.view.reports.map((item) => item.id), ['r3']);
+
+  const empty = [
+    treeEvent(10, 'tree-a'),
+    reportEvent(20, 'r1'),
+    timelineEvent('remove', 30, { treeId: 'tree-a' }),
+  ];
+  const cleared = filterTimelineReports(
+    stateWithReports([report('r1')], {
+      view: { activeTreeId: null, trees: [], annotations: [], reports: [report('r1')], error: null },
+    }),
+    replayTimelineHistory(empty, { sessionId: 's1' }),
+  );
+  assert.deepEqual(cleared.view.reports, []);
+});
+
+test('removing a non-active tree does not move the activation boundary', () => {
+  const events = [
+    treeEvent(10, 'tree-a'),
+    treeEvent(20, 'tree-b'),
+    timelineEvent('select', 30, { callId: 'call-30', treeId: 'tree-a' }),
+    reportEvent(40, 'r1'),
+    timelineEvent('remove', 50, { treeId: 'tree-b' }),
+    reportEvent(60, 'r2'),
+  ];
+  const state = stateWithReports([report('r1'), report('r2')], {
+    view: { activeTreeId: 'tree-a', trees: [], annotations: [], reports: [report('r1'), report('r2')], error: null },
+  });
+  const filtered = filterTimelineReports(state, replayTimelineHistory(events, { sessionId: 's1' }));
+  assert.deepEqual(filtered.view.reports.map((item) => item.id), ['r1', 'r2']);
+});
+
+test('inherited tree records activate while inherited reports stay ignored', () => {
+  const events = [
+    treeEvent(10, 'tree-a', { sessionId: 's1' }),
+    reportEvent(20, 'r1', { sessionId: 's1' }),
+    reportEvent(110, 'r2', { sessionId: 's2' }),
+  ];
+  const state = stateWithReports([report('r1'), report('r2')], {
+    sessionId: 's2',
+    inherited: 100,
+    view: { activeTreeId: 'tree-a', trees: [], annotations: [], reports: [report('r1'), report('r2')], error: null },
+  });
+  const filtered = filterTimelineReports(state, replayTimelineHistory(events, { sessionId: 's2', inherited: 100 }));
+  assert.deepEqual(filtered.view.reports.map((item) => item.id), ['r2']);
+});
+
+test('a prepared import activates the imported tree only when import-ready arrives', () => {
+  const events = [
+    treeEvent(10, 'tree-a'),
+    reportEvent(20, 'r1'),
+    timelineEvent('import', 30, {
+      callId: 'import-1',
+      tree: { id: 'tree-b', createdAt: 30, updatedAt: 30, tasks: [] },
+      annotations: [],
+      prepared: true,
+    }),
+    reportEvent(40, 'r2'),
+    timelineEvent('import-ready', 50, { callId: 'import-1' }),
+    reportEvent(60, 'r3'),
+  ];
+  const state = stateWithReports([report('r1'), report('r2'), report('r3')], {
+    view: { activeTreeId: 'tree-b', trees: [], annotations: [], reports: [report('r1'), report('r2'), report('r3')], error: null },
+  });
+  const filtered = filterTimelineReports(state, replayTimelineHistory(events, { sessionId: 's1' }));
+  assert.deepEqual(filtered.view.reports.map((item) => item.id), ['r3']);
+});
+
+test('apply wraps timeline.stateOf and incrementally follows appended session events', () => {
+  const events = [treeEvent(10, 'tree-a'), reportEvent(20, 'r1')];
+  const session = { snapshotEvents: () => events };
+  const state = stateWithReports([report('r1')], {
+    view: { activeTreeId: 'tree-a', trees: [], annotations: [], reports: [report('r1')], error: null },
+  });
+  const timeline = { stateOf: () => state };
+  apply({ get: (name) => (name === 'timeline' ? timeline : null) }, settings);
+
+  assert.deepEqual(timeline.stateOf(session).view.reports.map((item) => item.id), ['r1']);
+
+  events.push(treeEvent(30, 'tree-b'), reportEvent(40, 'r2'));
+  state.view = {
+    activeTreeId: 'tree-b',
+    trees: [],
+    annotations: [],
+    reports: [report('r1'), report('r2')],
+    error: null,
+  };
+  assert.deepEqual(timeline.stateOf(session).view.reports.map((item) => item.id), ['r2']);
+
+  const patched = timeline.stateOf;
+  apply({ get: (name) => (name === 'timeline' ? timeline : null) }, settings);
+  assert.equal(timeline.stateOf, patched);
+});
+
+test('apply injects both llm and timeline when services are not ready yet', () => {
+  const injected = [];
+  const ctx = {
+    get: () => undefined,
+    inject: (deps, callback) => injected.push({ deps, callback }),
+  };
+  apply(ctx, settings);
+  assert.deepEqual(injected.map((item) => item.deps), [['llm'], ['timeline']]);
+
+  const events = [treeEvent(10, 'tree-a'), reportEvent(20, 'r1')];
+  const session = { snapshotEvents: () => events };
+  const timeline = {
+    stateOf: () => stateWithReports([report('r1')], {
+      view: { activeTreeId: 'tree-a', trees: [], annotations: [], reports: [report('r1')], error: null },
+    }),
+  };
+  injected.find((item) => item.deps[0] === 'timeline').callback({ timeline });
+  assert.deepEqual(timeline.stateOf(session).view.reports.map((item) => item.id), ['r1']);
 });

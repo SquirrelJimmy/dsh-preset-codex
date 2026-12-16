@@ -3,6 +3,7 @@
   "version": "0.6.0",
   "description": "在真实仓库里长期作业的编码模式：先读代码再动手，改根因不绕症状，改动小而准。适合多文件修改、缺陷排查和代码审查。",
   "type": "module",
+  "main": "./plugins/preset-controls.js",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -21,9 +22,11 @@
   ],
   "engines": {
     "node": "^24.22.3 || >=26.13.1",
-    "dsh": "^0.3.0-rc.1"
+    "dsh": "^0.3.0-rc.2"
   },
   "exports": {
+    ".": "./plugins/preset-controls.js",
+    "./client": "./plugins/preset-controls-client.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
@@ -47,6 +50,13 @@
     "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
     }
   }
 }
