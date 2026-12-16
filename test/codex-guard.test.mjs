@@ -35,7 +35,6 @@ function setup({
   config = {},
   timeline = true,
   visibleTools,
-  restrictThrows = false,
   getAllThrows = false,
 } = {}) {
   const view = { activeTreeId, trees };
@@ -85,7 +84,6 @@ function setup({
   agent.ctx = {
     tools: {
       restrict: (filter) => {
-        if (restrictThrows) throw new Error('restrict unavailable');
         const record = { filter, disposed: false };
         restrictions.push(record);
         return () => { record.disposed = true; };
@@ -96,6 +94,9 @@ function setup({
       },
     },
   };
+  const tool = (name, id = 'call-1', extra = {}) => ({
+    name, callId: id, agent, parent: undefined, arguments: {}, toolStep: undefined, ...extra,
+  });
   const session = (event) => {
     for (const handler of handlers.get('session/event') ?? []) handler(agent.session, event);
   };
@@ -108,6 +109,16 @@ function setup({
     }
     return decision;
   };
+  const pre = async (exec, base = { kind: 'allow' }) => {
+    const list = handlers.get('tools/pre-execute') ?? [];
+    let decision = base;
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      const next = async () => decision;
+      decision = await list[index](exec, next);
+    }
+    return decision;
+  };
+  const gate = (name = 'bash', extra = {}) => pre({ ...tool(name, `gate-${name}`), ...extra });
   const stop = (turn) => {
     for (const handler of handlers.get('agent/turn-stopping') ?? []) handler({ agent, turn });
   };
@@ -133,8 +144,7 @@ function setup({
   const prompt = () => promptWith();
   return {
     view, handlers, handlerOptions, captured, steers, agent, restrictions, warned,
-    session, post, stop, prompt, promptWith, request,
-    activeRestrictions: () => restrictions.filter((record) => !record.disposed),
+    session, tool, pre, gate, post, stop, prompt, promptWith, request,
     disposeAgent: () => {
       for (const handler of handlers.get('agent/disposed') ?? []) handler({ agent });
     },
@@ -147,9 +157,6 @@ function setup({
       type: 'assistant/message',
       time: clock,
       data: { turn, step, message: { content } },
-    }),
-    tool: (name, id = 'call-1', extra = {}) => ({
-      name, callId: id, agent, parent: undefined, arguments: {}, toolStep: undefined, ...extra,
     }),
   };
 }
@@ -222,7 +229,7 @@ test('空树用实时视图识别并立即提醒；失败调用保留提醒，�
   assert.equal(await fixture.prompt(), '');
 });
 
-test('相同 todo 清单的写入不算进展；超期后限制只暴露 todo_write，改动后才解除', async () => {
+test('相同 todo 清单的写入不算进展；超期后 pre-execute 只允许 todo_write，改动后才解除', async () => {
   const todos = [
     { content: '分析现状', status: 'in_progress' },
     { content: '写测试', status: 'pending' },
@@ -235,14 +242,18 @@ test('相同 todo 清单的写入不算进展；超期后限制只暴露 todo_wr
   await fixture.post(fixture.tool('todo_write', 'w2'), { value: { todos: [...todos] } });
   await fixture.post(fixture.tool('bash', 'b3'));
   await fixture.post(fixture.tool('bash', 'b4'));
-  assert.equal(fixture.activeRestrictions().length, 1);
-  assert.deepEqual(fixture.activeRestrictions()[0].filter, { allow: ['todo_write'] });
+  const denied = await fixture.gate('bash');
+  assert.equal(denied.kind, 'deny');
+  assert.equal(denied.reason, 'Progress gate active: call `todo_write` now.');
+  assert.ok(denied.reason.length < 80, 'deny 原因保持一句话');
+  assert.equal((await fixture.gate('todo_write')).kind, 'allow');
+  assert.equal(fixture.restrictions.length, 0, '门禁不能再调用 tools.restrict');
   const gateText = await fixture.prompt();
   assert.match(gateText, /Progress gate active/);
   assert.match(gateText, /todo_write/);
 
   await fixture.post(fixture.tool('todo_write', 'w3'), { value: { todos: [...todos] } });
-  assert.equal(fixture.activeRestrictions().length, 1, '未改动的 todo 不能解除门禁');
+  assert.equal((await fixture.gate('bash')).kind, 'deny', '未改动的 todo 不能解除门禁');
   assert.match(await fixture.prompt(), /Progress gate active/);
 
   const updated = [
@@ -250,7 +261,7 @@ test('相同 todo 清单的写入不算进展；超期后限制只暴露 todo_wr
     { content: '写测试', status: 'in_progress' },
   ];
   await fixture.post(fixture.tool('todo_write', 'w4'), { value: { todos: updated } });
-  assert.equal(fixture.activeRestrictions().length, 0);
+  assert.equal((await fixture.gate('bash')).kind, 'allow');
   assert.equal(await fixture.prompt(), '');
 });
 
@@ -272,7 +283,7 @@ test('提醒点名未完成叶子并要求每次只关一条，投递提醒不�
   assert.match(await fixture.prompt(), /Timeline checkpoint/);
 });
 
-test('连续忽略提醒时超期后隐藏普通工具只留 timeline_tasks，真实进展才解除', async () => {
+test('连续忽略提醒时超期后 pre-execute 拒绝普通工具，真实进展才解除', async () => {
   const fixture = setup({
     trees: [makeTree([task('a', 'active')])],
     config: { reminderSteps: 2, gateAfterSteps: 6 },
@@ -286,26 +297,30 @@ test('连续忽略提醒时超期后隐藏普通工具只留 timeline_tasks，�
   assert.match(reminders[1], /Timeline checkpoint/);
   assert.match(reminders[5], /repeated this turn/);
   assert.match(reminders[5], /Progress gate active/);
-  assert.match(reminders[5], /do not call any other tool/);
+  assert.match(reminders[5], /every other tool call is denied/);
 
-  assert.equal(fixture.activeRestrictions().length, 1);
-  assert.deepEqual(fixture.activeRestrictions()[0].filter, { allow: ['timeline_tasks'] });
-  assert.equal(fixture.handlers.has('tools/pre-execute'), false, '绝不能再通过 pre-execute deny 造错误卡片');
+  const denied = await fixture.gate('bash');
+  assert.equal(denied.kind, 'deny');
+  assert.equal(denied.reason, 'Progress gate active: call `timeline_tasks` now.');
+  assert.ok(denied.reason.length < 80, 'deny 原因保持一句话');
+  assert.equal((await fixture.gate('timeline_tasks')).kind, 'allow');
+  assert.equal((await fixture.gate('run_code')).kind, 'allow');
+  assert.equal(fixture.restrictions.length, 0);
 
   await fixture.post(fixture.tool('timeline_tasks', 't1'), { isError: true });
-  assert.equal(fixture.activeRestrictions().length, 1, '失败的进度调用不能解除限制');
+  assert.equal((await fixture.gate('bash')).kind, 'deny', '失败的进度调用不能解除限制');
   assert.match(await fixture.prompt(), /Progress gate active/);
 
   await fixture.post(fixture.tool('timeline_tasks', 't2'), {
     value: { receipt: receipt({ before: 0, after: 0, tasks: [{ id: 'a', status: 'active' }] }) },
   });
-  assert.equal(fixture.activeRestrictions().length, 1, '只改备注的 receipt 不能解除限制');
+  assert.equal((await fixture.gate('bash')).kind, 'deny', '只改备注的 receipt 不能解除限制');
   assert.match(await fixture.prompt(), /Progress gate active/);
 
   await fixture.post(fixture.tool('timeline_tasks', 't3'), {
     value: { receipt: receipt({ before: 0, after: 0.5, tasks: [{ id: 'a', status: 'active' }] }) },
   });
-  assert.equal(fixture.activeRestrictions().length, 0, '有效进展解除限制');
+  assert.equal((await fixture.gate('bash')).kind, 'allow', '有效进展解除限制');
   assert.equal(await fixture.prompt(), '');
 });
 
@@ -317,19 +332,19 @@ test('默认配置保留 3 次提醒并在 16 次工作工具后才进入门禁'
     await fixture.post(fixture.tool('bash', `d${index}`));
     await fixture.prompt();
   }
-  assert.equal(fixture.activeRestrictions().length, 0, '默认阈值提高后不能在 8 次时提前隐藏工具');
+  assert.equal((await fixture.gate('bash')).kind, 'allow', '默认阈值 16 之前不能进入门禁');
   await fixture.post(fixture.tool('bash', 'd16'));
-  assert.equal(fixture.activeRestrictions().length, 1);
+  assert.equal((await fixture.gate('bash')).kind, 'deny');
   assert.match(await fixture.prompt(), /Progress gate active/);
 });
 
-test('提醒追加到最新的 system 消息，避免被后续 system 更新覆盖；仍可见的绕过工具会触发下一请求重复门禁', async () => {
+test('提醒追加到最新的 system 消息，避免被后续 system 更新覆盖；被拒绝的绕过工具会触发下一请求重复门禁', async () => {
   const fixture = setup({
     trees: [makeTree([task('a', 'active')])],
     config: { reminderSteps: 2, gateAfterSteps: 3 },
   });
   for (let index = 1; index <= 3; index += 1) await fixture.post(fixture.tool('bash', `g${index}`));
-  assert.equal(fixture.activeRestrictions().length, 1);
+  assert.equal((await fixture.gate('bash')).kind, 'deny');
 
   const firstGate = await fixture.request({
     messages: [
@@ -342,10 +357,11 @@ test('提醒追加到最新的 system 消息，避免被后续 system 更新覆�
   assert.equal(firstGate.messages[0].content.length, 1, '不能改写已过时的第一条 system 消息');
   assert.equal(firstGate.messages[2].role, 'system');
   assert.match(firstGate.messages[2].content[1].text, /Progress gate active/);
-  assert.match(firstGate.messages[2].content[1].text, /do not call any other tool/);
+  assert.match(firstGate.messages[2].content[1].text, /every other tool call is denied/);
 
-  await fixture.post(fixture.tool('cua_run_code', 'bypass'));
-  assert.equal(fixture.activeRestrictions().length, 1);
+  const bypass = await fixture.gate('cua_run_code');
+  assert.equal(bypass.kind, 'deny');
+  assert.equal(bypass.reason, 'Progress gate active: call `timeline_tasks` now.');
   const repeated = await fixture.request({
     messages: [
       { role: 'system', content: [{ type: 'text', text: 'latest system update' }] },
@@ -369,25 +385,32 @@ test('提醒追加到最新的 system 消息，避免被后续 system 更新覆�
   assert.match(noSystem.messages[1].content[0].text, /Timeline checkpoint/);
 });
 
-test('门禁期间只保留进度工具的直连 schema，同时保留 PTC 程序根入口；进展后恢复', async () => {
+test('门禁期间工具 schema 保持稳定，pre-execute 拒绝普通工具并放行进度工具与 PTC 根入口', async () => {
   const fixture = setup({
     trees: [makeTree([task('a', 'active')])],
     config: { reminderSteps: 2, gateAfterSteps: 3 },
   });
   for (let index = 1; index <= 3; index += 1) await fixture.post(fixture.tool('bash', `g${index}`));
-  assert.equal(fixture.activeRestrictions().length, 1);
+  const denied = await fixture.gate('bash');
+  assert.equal(denied.kind, 'deny');
+  assert.equal(denied.reason, 'Progress gate active: call `timeline_tasks` now.');
+  assert.ok(denied.reason.length < 80, 'deny 原因保持一句话');
+  assert.equal((await fixture.gate('cua_run_code')).kind, 'deny');
+  assert.equal((await fixture.gate('timeline_tasks')).kind, 'allow');
+  assert.equal((await fixture.gate('run_code')).kind, 'allow');
+  assert.equal(fixture.restrictions.length, 0);
 
   const tools = [{ name: 'cua_run_code' }, { name: 'bash' }, { name: 'timeline_tasks' }];
   const gated = await fixture.request({ tools });
-  assert.deepEqual(gated.tools.map((schema) => schema.name), ['timeline_tasks']);
+  assert.deepEqual(gated.tools, tools, '门禁不能增删或改写出站工具 schema');
 
   const ptc = await fixture.request({ tools: [{ name: 'run_code' }] });
-  assert.deepEqual(ptc.tools.map((schema) => schema.name), ['run_code'], 'PTC 根入口要保留，进度工具藏在绑定里');
+  assert.deepEqual(ptc.tools, [{ name: 'run_code' }], 'PTC 根入口保持在 schema 中');
 
   await fixture.post(fixture.tool('timeline_tasks', 't1'), {
     value: { receipt: receipt({ before: 0, after: 0.5, tasks: [{ id: 'a', status: 'active' }] }) },
   });
-  assert.equal(fixture.activeRestrictions().length, 0);
+  assert.equal((await fixture.gate('bash')).kind, 'allow');
   const restored = await fixture.request({ tools });
   assert.deepEqual(restored.tools, tools);
 });
@@ -398,11 +421,11 @@ test('receipt：进度相同但叶子变为 done 算进展；空树首批写入�
     config: { reminderSteps: 2, gateAfterSteps: 4 },
   });
   for (let index = 1; index <= 4; index += 1) await done.post(done.tool('bash', `c${index}`));
-  assert.equal(done.activeRestrictions().length, 1);
+  assert.equal((await done.gate('bash')).kind, 'deny');
   await done.post(done.tool('timeline_tasks', 't1'), {
     value: { receipt: receipt({ before: 0.5, after: 0.5, tasks: [{ id: 'a', status: 'done' }] }) },
   });
-  assert.equal(done.activeRestrictions().length, 0);
+  assert.equal((await done.gate('bash')).kind, 'allow');
 
   const empty = setup({
     trees: [makeTree([])],
@@ -413,12 +436,12 @@ test('receipt：进度相同但叶子变为 done 算进展；空树首批写入�
   });
   await empty.post(empty.tool('bash', 'c1'));
   await empty.post(empty.tool('bash', 'c2'));
-  assert.equal(empty.activeRestrictions().length, 1);
+  assert.equal((await empty.gate('bash')).kind, 'deny');
   assert.match(await empty.prompt(), /Progress gate active/);
   await empty.post(empty.tool('timeline_tasks', 't1'), {
     value: { receipt: receipt({ before: 0, after: 0, tasks: [{ id: 'a', status: 'pending' }] }) },
   });
-  assert.equal(empty.activeRestrictions().length, 0, '空树写入全部 pending 叶子即算建立计划');
+  assert.equal((await empty.gate('bash')).kind, 'allow', '空树写入全部 pending 叶子即算建立计划');
   assert.equal(await empty.prompt(), '');
 });
 
@@ -452,18 +475,21 @@ test('PTC 嵌套工作工具逐个计数，外层 run_code 不重复计数，嵌
   await fixture.post(nested('bash', 'c2', 'p1'));
   assert.match(await fixture.prompt(), /Timeline checkpoint/);
   await fixture.post(outer('p1'));
-  assert.equal(fixture.activeRestrictions().length, 0, '外层 run_code 不能重复计数');
+  assert.equal((await fixture.gate('bash')).kind, 'allow', '外层 run_code 不能重复计数');
 
   await fixture.post(nested('bash', 'c3', 'p2'));
   await fixture.post(nested('bash', 'c4', 'p2'));
-  assert.equal(fixture.activeRestrictions().length, 1, '嵌套工作工具与 raw 工具同样累计到门禁');
+  assert.equal((await fixture.gate('bash')).kind, 'deny', '嵌套工作工具与 raw 工具同样累计到门禁');
   assert.match(await fixture.prompt(), /Progress gate active/);
+  assert.equal((await fixture.pre(nested('bash', 'probe', 'p2'))).kind, 'deny');
+  assert.equal((await fixture.pre(nested('timeline_tasks', 'probe-t', 'p2'))).kind, 'allow');
+  assert.equal((await fixture.pre(outer('p2'))).kind, 'allow');
 
   await fixture.post(nested('timeline_tasks', 't1', 'p3'), {
     value: { receipt: receipt({ before: 0, after: 0.5, tasks: [{ id: 'a', status: 'active' }] }) },
   });
   await fixture.post(outer('p3'));
-  assert.equal(fixture.activeRestrictions().length, 0, '嵌套进展解除门禁');
+  assert.equal((await fixture.gate('bash')).kind, 'allow', '嵌套进展解除门禁');
   assert.equal(await fixture.prompt(), '');
 
   await fixture.post(outer('p4'));
@@ -471,14 +497,15 @@ test('PTC 嵌套工作工具逐个计数，外层 run_code 不重复计数，嵌
   assert.match(await fixture.prompt(), /Timeline checkpoint/, '纯 run_code 仍按一次工作工具计数');
 });
 
-test('进度工具本身不可见或 tools.restrict 失败时不会安装死锁限制，也不抛错', async () => {
+test('进度工具不可见或工具列表不可读时不会进入死锁门禁；上游拒绝决定保持不变', async () => {
   const hidden = setup({
     trees: [makeTree([task('a', 'active')])],
     visibleTools: ['bash'],
     config: { reminderSteps: 2, gateAfterSteps: 4 },
   });
   for (let index = 1; index <= 4; index += 1) await hidden.post(hidden.tool('bash', `c${index}`));
-  assert.equal(hidden.activeRestrictions().length, 0);
+  assert.equal((await hidden.gate('bash')).kind, 'allow');
+  assert.equal(hidden.restrictions.length, 0);
   const text = await hidden.prompt();
   assert.match(text, /Timeline checkpoint/);
   assert.doesNotMatch(text, /Progress gate active/);
@@ -489,19 +516,17 @@ test('进度工具本身不可见或 tools.restrict 失败时不会安装死锁�
     config: { reminderSteps: 2, gateAfterSteps: 4 },
   });
   for (let index = 1; index <= 4; index += 1) await noList.post(noList.tool('bash', `c${index}`));
-  assert.equal(noList.activeRestrictions().length, 0);
+  assert.equal((await noList.gate('bash')).kind, 'allow');
+  assert.equal(noList.restrictions.length, 0);
 
-  const failing = setup({
+  const upstream = setup({
     trees: [makeTree([task('a', 'active')])],
-    restrictThrows: true,
     config: { reminderSteps: 2, gateAfterSteps: 4 },
   });
-  for (let index = 1; index <= 4; index += 1) await failing.post(failing.tool('bash', `c${index}`));
-  const decision = await failing.post(failing.tool('bash', 'after'));
-  assert.equal(decision.kind, 'accept');
-  assert.equal(failing.activeRestrictions().length, 0);
-  assert.match(failing.warned.join('\n'), /could not hide ordinary tools/);
-  assert.match(await failing.prompt(), /Timeline checkpoint/);
+  for (let index = 1; index <= 4; index += 1) await upstream.post(upstream.tool('bash', `c${index}`));
+  const policy = { kind: 'deny', reason: 'existing policy' };
+  assert.deepEqual(await upstream.pre(upstream.tool('bash', 'policy'), policy), policy);
+  assert.equal((await upstream.gate('bash')).kind, 'deny');
 });
 
 test('只跟踪活动树：切到新树后不再追着旧的未完成树提醒', async () => {
@@ -515,10 +540,10 @@ test('只跟踪活动树：切到新树后不再追着旧的未完成树提醒',
   await fixture.post(fixture.tool('bash', 'c1'));
   await fixture.post(fixture.tool('bash', 'c2'));
   assert.equal(await fixture.prompt(), '');
-  assert.equal(fixture.activeRestrictions().length, 0);
+  assert.equal((await fixture.gate('bash')).kind, 'allow');
 });
 
-test('Timeline 关闭时 todo 提醒、超期限制与完成状态生效', async () => {
+test('Timeline 关闭时 todo 提醒、超期拒绝与完成状态生效', async () => {
   const fixture = setup({ timeline: false, config: { reminderSteps: 2, gateAfterSteps: 6 } });
   const todos = [
     { content: '设计', status: 'in_progress' },
@@ -534,15 +559,16 @@ test('Timeline 关闭时 todo 提醒、超期限制与完成状态生效', async
   assert.equal(reminders[0], '');
   assert.match(reminders[5], /repeated this turn/);
   assert.match(reminders[5], /Progress gate active/);
-  assert.equal(fixture.activeRestrictions().length, 1);
-  assert.deepEqual(fixture.activeRestrictions()[0].filter, { allow: ['todo_write'] });
+  assert.equal((await fixture.gate('bash')).kind, 'deny');
+  assert.equal((await fixture.gate('todo_write')).kind, 'allow');
+  assert.equal(fixture.restrictions.length, 0);
 
   const updated = [
     { content: '设计', status: 'completed' },
     { content: '实现', status: 'in_progress' },
   ];
   await fixture.post(fixture.tool('todo_write', 'w1'), { value: { todos: updated } });
-  assert.equal(fixture.activeRestrictions().length, 0);
+  assert.equal((await fixture.gate('bash')).kind, 'allow');
   assert.equal(await fixture.prompt(), '');
 
   const done = [
@@ -592,10 +618,10 @@ test('报告等旁路请求不消费提醒；提醒只追加到本次主请求�
 test('轮末只记录、不 steer、不写树；下一轮提醒遗留叶子一次', async () => {
   const fixture = setup({ trees: [makeTree([task('a')])] });
   assert.deepEqual([...fixture.handlers.keys()].sort(), [
-    'agent/disposed', 'agent/turn-stopping', 'session/event', 'tools/post-execute',
+    'agent/disposed', 'agent/turn-stopping', 'session/event', 'tools/post-execute', 'tools/pre-execute',
   ]);
   assert.equal(fixture.handlerOptions.get('tools/post-execute:0')?.global, true);
-  assert.equal(fixture.handlers.has('tools/pre-execute'), false);
+  assert.equal(fixture.handlerOptions.get('tools/pre-execute:0')?.global, true);
   assert.equal(fixture.handlers.has('agent/pre-step'), false);
   assert.equal(fixture.handlers.has('tools/execute'), false);
   fixture.stop(1);
@@ -605,33 +631,36 @@ test('轮末只记录、不 steer、不写树；下一轮提醒遗留叶子一�
   assert.equal(await fixture.prompt(), '', '同一个遗留项不该重复提醒');
 });
 
-test('工具可见性限制在轮末、下一轮开始、agent/disposed 与插件卸载时都会解除', async () => {
+test('门禁在轮末、下一轮开始、agent/disposed 与插件卸载时都会解除', async () => {
   const fixture = setup({
     trees: [makeTree([task('a', 'active')])],
     config: { reminderSteps: 2, gateAfterSteps: 4 },
   });
-  const gate = async () => {
+  let calls = 0;
+  const triggerGate = async () => {
     for (let index = 1; index <= 4; index += 1) {
-      await fixture.post(fixture.tool('bash', `g${fixture.restrictions.length}-${index}`));
+      calls += 1;
+      await fixture.post(fixture.tool('bash', `g${calls}`));
     }
-    assert.equal(fixture.activeRestrictions().length, 1);
+    assert.equal((await fixture.gate('bash')).kind, 'deny');
+    assert.equal(fixture.restrictions.length, 0);
   };
 
-  await gate();
+  await triggerGate();
   fixture.stop(1);
-  assert.equal(fixture.activeRestrictions().length, 0, '轮末解除');
+  assert.equal((await fixture.gate('bash')).kind, 'allow', '轮末解除');
 
-  await gate();
+  await triggerGate();
   fixture.start(2);
-  assert.equal(fixture.activeRestrictions().length, 0, '新 turn 解除');
+  assert.equal((await fixture.gate('bash')).kind, 'allow', '新 turn 解除');
 
-  await gate();
+  await triggerGate();
   fixture.disposeAgent();
-  assert.equal(fixture.activeRestrictions().length, 0, 'agent/disposed 解除');
+  assert.equal((await fixture.gate('bash')).kind, 'allow', 'agent/disposed 解除');
 
-  await gate();
+  await triggerGate();
   fixture.cleanup();
-  assert.equal(fixture.activeRestrictions().length, 0, '插件卸载解除');
+  assert.equal((await fixture.gate('bash')).kind, 'allow', '插件卸载解除');
 });
 
 test('连续沉默批次只给一次短提示，超时沉默给一次长提示', async () => {

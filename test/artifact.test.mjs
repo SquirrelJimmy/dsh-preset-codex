@@ -101,7 +101,7 @@ test('persona 要求交付物出现即关闭叶子并禁止 final-plan 叶子', 
   assert.match(source, /host may disable it/);
   assert.match(source, /Close at most one leaf per `timeline_tasks` call/);
   assert.doesNotMatch(source, /closing several leaves in a single call is rejected/);
-  assert.match(source, /hides ordinary tools/);
+  assert.match(source, /denies every other tool call/);
 });
 
 test('五处与 standard 的刻意差异仍在', () => {

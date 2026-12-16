@@ -8,16 +8,13 @@
  *  2. checkpoint — every N completed work tools, name unfinished leaves (or
  *     todo items without Timeline) and ask for a `timeline_tasks` (or
  *     `todo_write`) update; an empty tree is reported at once.
- *  3. gate — if the model keeps ignoring checkpoints, hide the ordinary work
- *     tools with `agent.ctx.tools.restrict({ allow: [progressTool] })` for the
- *     next model request instead of denying a call after the fact. Because
- *     restrict cannot hide tools registered directly on the agent (such as
- *     CUA's `cua_run_code`), the outbound request also drops such extra direct
- *     schemas whenever the progress tool itself is a direct schema; PTC
- *     program roots stay because the progress tool lives in their filtered
- *     bindings. The appended gate notice repeats until real progress arrives.
- *     Nothing turns into an error card. Never auto-close or auto-advance a
- *     leaf.
+ *  3. gate — if the model keeps ignoring checkpoints, deny ordinary tool calls
+ *     in `tools/pre-execute` until progress is written. Tool schemas stay in
+ *     the request, so no tool list churn is needed. The progress tool remains
+ *     callable; a PTC `run_code` root also stays callable so its nested
+ *     progress tool can run, while every nested work call is denied on its
+ *     own. The appended gate notice and denial message repeat until real
+ *     progress arrives. Never auto-close or auto-advance a leaf.
  *  4. progress verification — a no-op or note-only `timeline_tasks` receipt
  *     does not count as progress and does not lift the gate; a Todo list only
  *     counts when its content or status actually changed.
@@ -264,35 +261,17 @@ function todoCheckpointText(state) {
 
 function timelineGateNotice(state) {
   if (state.empty) {
-    return `Progress gate active: the Timeline tree is still empty after ${state.stale} work tools. Ordinary tools are hidden until you call \`timeline_tasks\` and write every leaf as \`pending\`. Call \`timeline_tasks\` now; do not call any other tool from earlier instructions, even one that may still appear in the tool list.`;
+    return `Progress gate active: the Timeline tree is still empty after ${state.stale} work tools. Ordinary tools are denied until you call \`timeline_tasks\` and write every leaf as \`pending\`. Call \`timeline_tasks\` now; every other tool call is denied.`;
   }
-  return `Progress gate active: ${state.stale} work tools have completed since the last timeline update and leaves remain unfinished. Ordinary tools are hidden until you call \`timeline_tasks\` and advance the plan (raise a leaf's \`done\` count, or mark one finished leaf \`done\`); a note alone does not count. Call \`timeline_tasks\` now; do not call any other tool from earlier instructions, even one that may still appear in the tool list.`;
+  return `Progress gate active: ${state.stale} work tools have completed since the last timeline update and leaves remain unfinished. Ordinary tools are denied until you call \`timeline_tasks\` and advance the plan (raise a leaf's \`done\` count, or mark one finished leaf \`done\`); a note alone does not count. Call \`timeline_tasks\` now; every other tool call is denied.`;
 }
 
 function todoGateNotice(state) {
-  return `Progress gate active: ${state.stale} tools have completed since the last todo update and items remain unfinished. Ordinary tools are hidden until you call \`todo_write\` with a changed list (mark finished items \`completed\`, keep the current item \`in_progress\`, leave the rest \`pending\`). Call \`todo_write\` now; do not call any other tool from earlier instructions, even one that may still appear in the tool list.`;
+  return `Progress gate active: ${state.stale} tools have completed since the last todo update and items remain unfinished. Ordinary tools are denied until you call \`todo_write\` with a changed list (mark finished items \`completed\`, keep the current item \`in_progress\`, leave the rest \`pending\`). Call \`todo_write\` now; every other tool call is denied.`;
 }
 
-function toolSchemaName(schema) {
-  return schema?.name ?? schema?.function?.name ?? schema?.definition?.name;
-}
-
-/**
- * tools.restrict only filters inherited tools; agent-owned program roots such
- * as CUA's cua_run_code can stay in the outbound schema list. When the
- * progress tool itself is a direct schema in the request, keep it as the only
- * direct schema until real progress lifts the gate. PTC requests that carry
- * only a program root leave the root alone because the progress tool lives in
- * its filtered bindings.
- */
-function applyGateTools(options, state) {
-  const progressTool = state.restrictedTool;
-  if (!state.restriction || !progressTool || !Array.isArray(options?.tools)) return options;
-  const hasProgress = options.tools.some((schema) => toolSchemaName(schema) === progressTool);
-  if (!hasProgress) return options;
-  const allowed = options.tools.filter((schema) => toolSchemaName(schema) === progressTool);
-  if (allowed.length === options.tools.length) return options;
-  return { ...options, tools: allowed };
+function gateDenyText(toolName) {
+  return `Progress gate active: call \`${toolName}\` now.`;
 }
 
 /** Append a reminder text block to the outbound system message; never persists. */
@@ -356,8 +335,7 @@ export function apply(ctx, config = {}) {
       empty: false,
       leftover: undefined,
       todos: undefined,
-      restriction: undefined,
-      restrictedTool: undefined,
+      gated: false,
       gateAnnounced: false,
       nestedProgress: new Set(),
       nestedWork: new Set(),
@@ -373,25 +351,17 @@ export function apply(ctx, config = {}) {
     return fresh;
   };
 
-  const liftRestriction = (state) => {
+  const liftGate = (state) => {
     if (!state) return;
-    const dispose = state.restriction;
-    state.restriction = undefined;
-    state.restrictedTool = undefined;
+    state.gated = false;
     state.gateAnnounced = false;
-    if (typeof dispose !== 'function') return;
-    try {
-      dispose();
-    } catch {
-      // The agent scope may already be disposed; there is nothing left to lift.
-    }
   };
 
   const resetProgress = (state) => {
     state.stale = 0;
     state.remindedAt = 0;
     state.checkpoints = 0;
-    liftRestriction(state);
+    liftGate(state);
   };
 
   const progressToolName = (stateCtx, state) => {
@@ -404,7 +374,7 @@ export function apply(ctx, config = {}) {
   };
 
   const enforceGate = (stateCtx, agent, state) => {
-    if (!agent || state.restriction || state.stale < state.gateSteps) return;
+    if (!agent || state.gated || state.stale < state.gateSteps) return;
     const toolName = progressToolName(stateCtx, state);
     if (!toolName) return;
     let tools;
@@ -413,12 +383,10 @@ export function apply(ctx, config = {}) {
     } catch {
       tools = undefined;
     }
-    if (!tools || typeof tools.restrict !== 'function') return;
-    // Never install a restriction whose allowed tool is already hidden (for
-    // example a worker scope that denies planning tools): that would deadlock.
-    // A PTC root only lists `run_code`; its program bindings follow the same
-    // visibility restrictions, and restrict() itself validates the name.
-    if (typeof tools.getAll === 'function') {
+    // Never gate a scope where the progress tool cannot be called (for example
+    // a worker scope that hides planning tools): that would deadlock. A PTC
+    // root only lists `run_code`; nested progress calls remain reachable.
+    if (typeof tools?.getAll === 'function') {
       try {
         const visible = tools.getAll(agent);
         if (!Array.isArray(visible)) return;
@@ -428,13 +396,8 @@ export function apply(ctx, config = {}) {
         return;
       }
     }
-    try {
-      state.restriction = tools.restrict({ allow: [toolName] });
-      state.restrictedTool = toolName;
-      state.gateAnnounced = false;
-    } catch (error) {
-      state.ctx?.logger?.warn?.(`[codex-guard] could not hide ordinary tools: ${error?.message ?? error}`);
-    }
+    state.gated = true;
+    state.gateAnnounced = false;
   };
 
   /** Read and clear everything this request should carry. */
@@ -456,8 +419,8 @@ export function apply(ctx, config = {}) {
     }
 
     const due = state.stale - state.remindedAt >= state.steps;
-    const restricted = Boolean(state.restriction);
-    const announceGate = restricted && !state.gateAnnounced;
+    const gated = state.gated;
+    const announceGate = gated && !state.gateAnnounced;
     const timeline = timelineOf(stateCtx);
     if (timeline) {
       if (state.empty) {
@@ -467,7 +430,7 @@ export function apply(ctx, config = {}) {
           state.checkpoints += 1;
         }
         parts.push(EMPTY_TREE_TEXT);
-        if (restricted) {
+        if (gated) {
           parts.push(timelineGateNotice(state));
           state.gateAnnounced = true;
         }
@@ -484,7 +447,7 @@ export function apply(ctx, config = {}) {
         state.checkpoints += 1;
       }
       parts.push(checkpointText(state, tree));
-      if (restricted) {
+      if (gated) {
         parts.push(timelineGateNotice(state));
         state.gateAnnounced = true;
       }
@@ -492,7 +455,7 @@ export function apply(ctx, config = {}) {
     }
 
     if (unfinishedTodos(state.todos).length === 0) {
-      if (restricted) resetProgress(state);
+      if (gated) resetProgress(state);
       return parts.join('\n\n');
     }
     if (!due && !announceGate) return parts.join('\n\n');
@@ -501,7 +464,7 @@ export function apply(ctx, config = {}) {
       state.checkpoints += 1;
     }
     parts.push(todoCheckpointText(state));
-    if (restricted) {
+    if (gated) {
       parts.push(todoGateNotice(state));
       state.gateAnnounced = true;
     }
@@ -635,7 +598,7 @@ export function apply(ctx, config = {}) {
       if (timelineOf(stateCtx)) {
         if (state.empty || treeWithWork(stateCtx, agent.session) !== undefined) {
           state.stale += 1;
-          if (state.restriction) state.gateAnnounced = false;
+          if (state.gated) state.gateAnnounced = false;
           enforceGate(stateCtx, agent, state);
         } else {
           resetProgress(state);
@@ -644,7 +607,7 @@ export function apply(ctx, config = {}) {
       }
       if (unfinishedTodos(state.todos).length > 0) {
         state.stale += 1;
-        if (state.restriction) state.gateAnnounced = false;
+        if (state.gated) state.gateAnnounced = false;
         enforceGate(stateCtx, agent, state);
       } else {
         resetProgress(state);
@@ -657,11 +620,33 @@ export function apply(ctx, config = {}) {
     return decision;
   }, { global: true });
 
+  // Gate enforcement — deny ordinary calls only after the next handler allows
+  // them, so policy refusals from other plugins keep their own reasons and the
+  // tool list stays untouched. PTC roots still enter execution so a nested
+  // progress call can run; nested work tools are denied individually.
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    const decision = await next();
+    if (decision.kind !== 'allow') return decision;
+    const agent = exec?.agent;
+    if (!agent) return decision;
+    const state = STATES.get(agent.session);
+    if (!state?.gated) return decision;
+    const stateCtx = state.ctx ?? ctx;
+    const toolName = progressToolName(stateCtx, state);
+    if (!toolName) {
+      resetProgress(state);
+      return decision;
+    }
+    if (exec.name === toolName || exec.name === 'run_code') return decision;
+    state.gateAnnounced = false;
+    return { kind: 'deny', reason: gateDenyText(toolName) };
+  }, { global: true });
+
   // Duty 5 — turn end: remember what the turn left active. No message, no close.
   ctx.on('agent/turn-stopping', ({ agent, turn }) => {
     if (!agent?.session) return;
     const state = stateOf(agent.session, turn ?? 0);
-    liftRestriction(state);
+    liftGate(state);
     const stateCtx = state.ctx ?? ctx;
     const tree = treeWithWork(stateCtx, agent.session);
     if (!tree) return;
@@ -670,11 +655,11 @@ export function apply(ctx, config = {}) {
     state.leftover = { turn: turn ?? 0, leaves };
   });
 
-  // Release any visibility restriction when this plugin instance is disposed
-  // or its agent goes away; stale restrictions would hide tools forever.
+  // Clear the progress gate when this plugin instance is disposed or its
+  // agent goes away so stale state cannot deny calls forever.
   const releaseOwn = () => {
     for (const state of REGISTRY.values()) {
-      if (state.ctx === ctx) liftRestriction(state);
+      if (state.ctx === ctx) liftGate(state);
     }
   };
   if (typeof ctx.effect === 'function') {
@@ -682,7 +667,7 @@ export function apply(ctx, config = {}) {
   }
   ctx.on('agent/disposed', ({ agent }) => {
     const state = agent?.session ? STATES.get(agent.session) : undefined;
-    if (state && state.ctx === ctx) liftRestriction(state);
+    if (state && state.ctx === ctx) liftGate(state);
   }, { global: true });
 
   // Delivery — append the pending reminder to the outbound main request for
@@ -713,8 +698,7 @@ export function apply(ctx, config = {}) {
           const correction = state ? timelineCorrection(options, state, ctx) : '';
           const reminder = state ? takePending(state) : '';
           const text = [correction, reminder].filter(Boolean).join('\n\n');
-          const gated = state ? applyGateTools(options, state) : options;
-          return text ? stream(withReminder(gated, text)) : stream(gated);
+          return text ? stream(withReminder(options, text)) : stream(options);
         },
       });
     };

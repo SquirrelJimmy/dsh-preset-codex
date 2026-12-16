@@ -319,6 +319,9 @@ async function exerciseGate(host, presentation, mode, testContext) {
     : `return await tools.todo_write(${JSON.stringify({ todos: todosAfter })});`;
   const runCode = (id, code) => toolCall(id, 'run_code', { code, description: 'Exercise progress gate' });
   const workCall = (id) => (ptc ? runCode(id, probeProgram) : toolCall(id, 'host_probe', {}));
+  const deniedCall = ptc
+    ? runCode('denied-work', probeProgram)
+    : toolCall('denied-work', 'cua_run_code', {});
   const progressCall = mode === 'timeline'
     ? toolCall('progress', 'timeline_tasks', {})
     : toolCall('progress', 'todo_write', { todos: todosAfter });
@@ -327,6 +330,7 @@ async function exerciseGate(host, presentation, mode, testContext) {
       ? [response(ptc ? [runCode('seed', seedProgram)] : [toolCall('seed', 'todo_write', { todos: todosSeed })], 'tool-calls')]
       : []),
     ...Array.from({ length: 8 }, (_, index) => response([workCall(`work-${index + 1}`)], 'tool-calls')),
+    response([deniedCall], 'tool-calls'),
     response(ptc ? [runCode('progress', progressProgram)] : [progressCall], 'tool-calls'),
     response([workCall('after-progress')], 'tool-calls'),
     response([text('Gate fixture complete.')], 'stop'),
@@ -451,11 +455,11 @@ async function exerciseGate(host, presentation, mode, testContext) {
   );
   if (!ptc) {
     // A tool registered directly on the agent scope is exempt from
-    // tools.restrict (as CUA's cua_run_code is in real sessions). The gate
-    // must still keep only the progress tool in the outbound schema.
+    // tools.restrict (as CUA's cua_run_code is in real sessions). The deny
+    // hook must reject it even though it stays in the outbound schema.
     agent.ctx.tools.register(defineTool({
       name: 'cua_run_code',
-      description: 'Agent-owned tool that survives tools.restrict',
+      description: 'Agent-owned tool that must be denied by the progress gate',
       parameters: {},
       output: { schema: { type: 'string' }, render: (_args, value) => [text(value)] },
       async execute() {
@@ -466,41 +470,54 @@ async function exerciseGate(host, presentation, mode, testContext) {
   agent.followup(createUserMessage({ content: [text('Run the gate fixture.')], source: { kind: 'user' } }));
   await agent.whenIdle();
 
-  const expectedRequests = mode === 'todo' ? 12 : 11;
+  const expectedRequests = mode === 'todo' ? 13 : 12;
   assert.equal(requests.length, expectedRequests, `Expected ${expectedRequests} model requests, got ${requests.length}`);
   const gateRequest = requests[gateIndex];
-  assert.deepEqual(
-    requestToolNames(gateRequest),
-    ptc ? ['run_code'] : [progressTool],
-    'the overdue request must expose only the progress tool',
-  );
+  const progressRequest = requests[gateIndex + 1];
+  const restoredRequest = requests[gateIndex + 2];
+  const baselineTools = requestToolNames(requests[0]);
+  if (ptc) {
+    assert.deepEqual(baselineTools, ['run_code']);
+  } else {
+    assert.ok(baselineTools.includes(progressTool));
+  }
+  assert.deepEqual(requestToolNames(gateRequest), baselineTools, 'the gate must keep the full tool schema list');
+  assert.deepEqual(requestToolNames(progressRequest), baselineTools, 'repeated gate requests keep tool schemas stable');
+  assert.deepEqual(requestToolNames(restoredRequest), baselineTools, 'progress restores the same schema list');
   const gateSystem = requestSystemText(gateRequest);
   assert.match(gateSystem, /Progress gate active/);
-  assert.match(gateSystem, /do not call any other tool/);
+  assert.match(gateSystem, /every other tool call is denied/);
+  assert.match(requestSystemText(progressRequest), /Progress gate active/, 'a denied call repeats the gate notice');
+  assert.doesNotMatch(requestSystemText(restoredRequest), /Progress gate active/);
   if (ptc) {
     // PTC emits later system messages that supersede earlier SDK blocks; the
     // model acts on the latest declaration block.
     const effectiveSdk = gateSystem.slice(Math.max(0, gateSystem.lastIndexOf('The following replaces')));
     assert.match(effectiveSdk, new RegExp(progressTool));
-    assert.doesNotMatch(effectiveSdk, /\bhost_probe\b/, 'ordinary bindings must be hidden in the SDK gate');
+    assert.match(effectiveSdk, /\bhost_probe\b/, 'ordinary PTC bindings stay declared so pre-execute can deny them');
   }
-  const restoredRequest = requests[gateIndex + 1];
-  const restored = requestToolNames(restoredRequest);
   if (ptc) {
-    assert.deepEqual(restored, ['run_code']);
     const restoredSystem = requestSystemText(restoredRequest);
     const restoredSdk = restoredSystem.slice(Math.max(0, restoredSystem.lastIndexOf('The following replaces')));
-    assert.match(restoredSdk, /\bhost_probe\b/, 'work bindings must return to the SDK after real progress');
+    assert.match(restoredSdk, /\bhost_probe\b/);
     assert.match(restoredSdk, new RegExp(progressTool));
-  } else {
-    assert.ok(
-      restored.includes('host_probe'),
-      `work tools must be restored after real progress, got: ${restored.join(', ')}`,
-    );
-    assert.ok(restored.includes('cua_run_code'), 'agent-owned tools must be visible again after real progress');
-    assert.ok(restored.length > 1, `restriction must be lifted, got: ${restored.join(', ')}`);
   }
-  assert.ok(results.every(({ result }) => !result.isError), 'the gate must never create error result cards');
+  const resultText = (result) => [
+    result?.error?.message ?? '',
+    textOf(result?.content ?? []),
+  ].filter(Boolean).join('\n');
+  const deniedResults = results.filter(({ result }) => result.isError);
+  assert.ok(deniedResults.length >= 1, 'the gated work call must produce a native denied result');
+  assert.ok(
+    deniedResults.every(({ result }) => /Progress gate active/.test(resultText(result))),
+    'every denied result must carry the gate reason',
+  );
+  if (ptc) {
+    assert.ok(deniedResults.some(({ exec }) => exec.name === 'host_probe' && exec.parent != null));
+  } else {
+    assert.equal(deniedResults.length, 1);
+    assert.equal(deniedResults[0].exec.name, 'cua_run_code');
+  }
   const progressCalls = results.filter(({ exec }) => exec.name === progressTool);
   assert.equal(progressCalls.length, mode === 'todo' ? 2 : 1);
   assert.ok(progressCalls.every(({ result }) => !result.isError));
@@ -647,7 +664,7 @@ test('installed DSH host', async (testContext) => {
     (turnContext) => exerciseNoTimeline(host, turnContext));
   for (const presentation of ['raw', 'ptc']) {
     for (const mode of ['timeline', 'todo']) {
-      await testContext.test(`${presentation} progress gate hides work tools in ${mode} mode and unlocks on real progress`, { timeout: 15_000 },
+      await testContext.test(`${presentation} progress gate denies work calls without changing tool schemas in ${mode} mode`, { timeout: 15_000 },
         (turnContext) => exerciseGate(host, presentation, mode, turnContext));
     }
   }
